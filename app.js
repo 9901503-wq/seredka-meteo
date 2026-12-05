@@ -239,8 +239,8 @@ function station(icao, open) {
 }
 
 // ---------- состояние ----------
-let D = null, F = null, Wt = null, mode = 'off', fetchedAt = 0, loading = false, selH = 0, selHW = 0, confirmReset = false;
-const VIEWS = ['now', 'forecast', 'water', 'reports', 'settings'];
+let D = null, F = null, Wt = null, mode = 'off', fetchedAt = 0, checkedAt = 0, loading = false, selH = 0, selHW = 0, confirmReset = false;
+const VIEWS = ['now', 'map', 'forecast', 'water', 'reports', 'settings'];
 const cur = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'now'; };
 const acSel = () => S.aircraft[S.sel] || S.aircraft[0];
 
@@ -253,8 +253,8 @@ function setStatus() {
   live.className = 'live' + (mode === 'live' ? '' : mode === 'cached' ? ' cached' : ' off');
   if (loading && !F) { upd.textContent = 'Загрузка'; return; }
   if (mode === 'off') { upd.textContent = 'Нет связи'; return; }
-  const mins = Math.round((Date.now() - fetchedAt) / 60000);
-  const ago = mins < 1 ? 'только что' : `${mins} мин назад`;
+  const sec = Math.max(0, Math.round((Date.now() - (mode === 'live' ? checkedAt : fetchedAt)) / 1000));
+  const ago = sec < 5 ? 'только что' : sec < 60 ? `${sec} с назад` : sec < 3600 ? `${Math.round(sec / 60)} мин назад` : `${Math.round(sec / 3600)} ч назад`;
   upd.textContent = mode === 'live' ? `Обновлено ${ago}` : `Резервная копия, ${ago}`;
 }
 const emptyState = () => `<div class="card empty">${icon('wifi-slash')}<b>Нет данных прогноза</b><span class="note">Проверьте интернет. Последние данные покажутся здесь после первой загрузки.</span><button class="btn solid" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
@@ -435,13 +435,181 @@ function viewSettings() {
     <p class="note">Настройки хранятся на этом телефоне.</p></fieldset></section>`;
 }
 
+// ---------- карта 20×20 км ----------
+const BOX = { N: 58.17793, S: 57.99807, W: 28.00006, E: 28.33994 };
+const GN = 5, WV = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+const gridPts = [];
+for (let i = 0; i < GN; i++) for (let j = 0; j < GN; j++)
+  gridPts.push([+(BOX.S + (BOX.N - BOX.S) * i / (GN - 1)).toFixed(4), +(BOX.W + (BOX.E - BOX.W) * j / (GN - 1)).toFixed(4)]);
+const gridUrl = () => `https://api.open-meteo.com/v1/forecast?latitude=${gridPts.map(p => p[0])}&longitude=${gridPts.map(p => p[1])}&current=${WV}&hourly=${WV}&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
+const packGrid = arr => ({
+  time: arr[0].hourly.time,
+  s: arr.map(a => a.hourly.wind_speed_10m), d: arr.map(a => a.hourly.wind_direction_10m), g: arr.map(a => a.hourly.wind_gusts_10m),
+  cur: { t: arr[0].current.time, s: arr.map(a => a.current.wind_speed_10m), d: arr.map(a => a.current.wind_direction_10m), g: arr.map(a => a.current.wind_gusts_10m) },
+});
+const mercY = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+const toXY = (lat, lon) => [(lon - BOX.W) / (BOX.E - BOX.W), (mercY(BOX.N) - mercY(lat)) / (mercY(BOX.N) - mercY(BOX.S))];
+const toLL = (x, y) => { const m = mercY(BOX.N) - y * (mercY(BOX.N) - mercY(BOX.S)); return [(2 * Math.atan(Math.exp(m)) - Math.PI / 2) * 180 / Math.PI, BOX.W + x * (BOX.E - BOX.W)]; };
+const kmBetween = (a, b) => { const dy = (b[0] - a[0]) * 111.2, dx = (b[1] - a[1]) * 111.32 * Math.cos(a[0] * Math.PI / 180); return { km: Math.hypot(dx, dy), brg: norm(Math.atan2(dx, dy) * 180 / Math.PI) }; };
+const MAPC = ['#7cf2a0', '#ffd24a', '#ff5a4e'];
+let G = null, gAt = 0;
+const MS = { k: 0, pt: null, play: null };
+const MAX_K = 47;
+const gh0 = () => { const from = Date.now() / 1000 - 3600; const i = G.time.findIndex(t => t >= from); return i < 0 ? 0 : i; };
+const kTime = k => k === 0 ? G.cur.t : G.time[Math.min(gh0() + k, G.time.length - 1)];
+function field(k) {
+  const src = k === 0 ? G.cur : null, hi = gh0() + k;
+  const u = [], v = [], g = [];
+  for (let p = 0; p < GN * GN; p++) {
+    const s = src ? src.s[p] : G.s[p][hi], d = (src ? src.d[p] : G.d[p][hi]) * Math.PI / 180;
+    u.push(-s * Math.sin(d)); v.push(-s * Math.cos(d)); g.push(src ? src.g[p] : G.g[p][hi]);
+  }
+  return { u, v, g };
+}
+function sample(f, x, y) {
+  const cx = Math.min(Math.max(x, 0), 1) * (GN - 1), cy = (1 - Math.min(Math.max(y, 0), 1)) * (GN - 1);
+  const j = Math.min(Math.floor(cx), GN - 2), i = Math.min(Math.floor(cy), GN - 2), tx = cx - j, ty = cy - i;
+  const at = (a, ii, jj) => a[ii * GN + jj];
+  const bl = a => (at(a, i, j) * (1 - tx) + at(a, i, j + 1) * tx) * (1 - ty) + (at(a, i + 1, j) * (1 - tx) + at(a, i + 1, j + 1) * tx) * ty;
+  const u = bl(f.u), v = bl(f.v);
+  return { u, v, g: bl(f.g), s: Math.hypot(u, v), dir: norm(Math.atan2(-u, -v) * 180 / Math.PI) };
+}
+const lvlOf = (g, lim) => g > lim ? 2 : g > lim * 0.8 ? 1 : 0;
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
+
+let anim = null;
+function stopMap() { if (anim) { cancelAnimationFrame(anim.raf); anim.ro.disconnect(); anim = null; } }
+function startMap() {
+  stopMap();
+  const box = $('#map'); if (!box || !G) return;
+  const cv = box.querySelector('canvas'), ctx = cv.getContext('2d');
+  const a = anim = { f: field(MS.k), raf: 0, parts: [], W: 0, H: 0 };
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const spawn = p => { p.x = Math.random(); p.y = Math.random(); p.age = 0; p.life = 40 + Math.random() * 70 | 0; return p; };
+  const statik = () => {
+    ctx.clearRect(0, 0, a.W, a.H);
+    const n = 8, lim = acSel().wind;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = (j + .5) / n, y = (i + .5) / n, s = sample(a.f, x, y), L = 10 + Math.min(s.s, 15) * 1.6;
+      ctx.save(); ctx.translate(x * a.W, y * a.H); ctx.rotate((s.dir + 180) * Math.PI / 180);
+      ctx.strokeStyle = ctx.fillStyle = MAPC[lvlOf(s.g, lim)]; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, L / 2); ctx.lineTo(0, -L / 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-4, -L / 2 + 5); ctx.lineTo(0, -L / 2); ctx.lineTo(4, -L / 2 + 5); ctx.stroke(); ctx.restore();
+    }
+  };
+  const size = () => {
+    a.W = box.clientWidth; a.H = box.clientHeight; cv.width = a.W * dpr; cv.height = a.H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    a.parts = Array.from({ length: Math.min(1200, Math.round(a.W * a.H / 380)) }, () => { const p = spawn({}); p.age = Math.random() * p.life | 0; return p; });
+    if (RM.matches) statik();
+  };
+  a.ro = new ResizeObserver(size); a.ro.observe(box); size();
+  a.redraw = () => { if (RM.matches) statik(); };
+  if (RM.matches) return;
+  const K = 0.0006, buckets = [[], [], []];
+  const tick = () => {
+    if (!box.isConnected) return stopMap();
+    const lim = acSel().wind;
+    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.075)'; ctx.fillRect(0, 0, a.W, a.H);
+    ctx.globalCompositeOperation = 'source-over';
+    buckets[0].length = buckets[1].length = buckets[2].length = 0;
+    for (const p of a.parts) {
+      const s = sample(a.f, p.x, p.y), nx = p.x + s.u * K, ny = p.y - s.v * K;
+      buckets[lvlOf(s.g, lim)].push(p.x * a.W, p.y * a.H, nx * a.W, ny * a.H);
+      p.x = nx; p.y = ny;
+      if (++p.age > p.life || nx < 0 || nx > 1 || ny < 0 || ny > 1) spawn(p);
+    }
+    ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    buckets.forEach((b, i) => { if (!b.length) return; ctx.strokeStyle = MAPC[i]; ctx.beginPath(); for (let q = 0; q < b.length; q += 4) { ctx.moveTo(b[q], b[q + 1]); ctx.lineTo(b[q + 2], b[q + 3]); } ctx.stroke(); });
+    a.raf = requestAnimationFrame(tick);
+  };
+  a.raf = requestAnimationFrame(tick);
+}
+
+const pctPos = (lat, lon) => { const [x, y] = toXY(lat, lon); return `left:${(x * 100).toFixed(2)}%;top:${(y * 100).toFixed(2)}%`; };
+function mapReadout() {
+  const ac = acSel(), f = anim?.f || field(MS.k);
+  const pt = MS.pt || toXY(FIELD.lat, FIELD.lon), s = sample(f, pt[0], pt[1]), lv = lvlOf(s.g, ac.wind);
+  let title = 'Серёдка, ULOR';
+  if (MS.pt) { const ll = toLL(pt[0], pt[1]), r = kmBetween([FIELD.lat, FIELD.lon], ll); title = r.km < 0.6 ? 'У аэродрома' : `${r1(r.km)} км на ${compass(r.brg)} от аэродрома`; }
+  const st = [['check-circle', 'В пределах лимита'], ['warning', 'Порывы близко к лимиту'], ['x-circle', 'Порывы выше лимита']][lv];
+  return `<div class="ro-h"><span>${esc(title)}</span>${MS.pt ? `<button class="linkbtn" type="button" id="map-reset">${icon('crosshair')}К аэродрому</button>` : ''}</div>
+    <div class="ro-v"><div class="speed">${r1(s.s)} <small>м/с</small></div><span class="ro-arrow" style="transform:rotate(${s.dir + 180}deg)">${icon('arrow-up')}</span></div>
+    <div class="dir">${r0(s.dir)}° ${compass(s.dir)}, порывы ${r1(s.g)} м/с</div>
+    <span class="pill v${lv}">${icon(st[0])}${st[1]} ${esc(ac.wind)} м/с</span>`;
+}
+function tlHtml() {
+  if (!F) return '';
+  const hs = hours(F), sun = F.daily, ac = acSel(), out = [];
+  for (let k = 0; k <= MAX_K; k++) {
+    const t = kTime(k), h = hs.find(x => x.t === t) || (k === 0 ? hs[0] : null);
+    out.push(`<i class="b${h ? verdict(h, ac, { dark: isDark(h.t, sun) }).lvl : 3}"></i>`);
+  }
+  return `<div class="tl" aria-hidden="true">${out.join('')}</div>`;
+}
+const kLabel = k => k === 0 ? `Сейчас, ${hhmm(G.cur.t)}` : `${dayLong(kTime(k))}, ${hhmm(kTime(k))}`;
+function viewMap() {
+  if (!G) return loading ? null : emptyState();
+  const ac = acSel(), rw = S.runways[0];
+  const ff = toXY(FIELD.lat, FIELD.lon), pt = MS.pt || ff;
+  const amph = S.aircraft.find(a => a.water);
+  return `
+  <div class="cols map-cols">
+    <div class="map" id="map" role="img" aria-label="Спутниковая карта 20 на 20 километров вокруг аэродрома Серёдка с анимацией ветра. Нажмите на точку карты, чтобы узнать ветер в ней.">
+      <img src="img/map-20km.webp" srcset="img/map-20km-sm.webp 800w, img/map-20km.webp 1600w" sizes="(min-width:900px) 560px, 100vw" alt="" width="1600" height="1600" decoding="async">
+      <canvas></canvas>
+      <span class="lbl lake" style="${pctPos(58.075, 28.035)}">Псковское<br>озеро</span>
+      ${amph ? `<span class="mk wpt" style="${pctPos(WATER.lat, WATER.lon)}" title="Точка прогноза для воды">${icon('waves')}</span>` : ''}
+      <span class="mk fld" style="${pctPos(FIELD.lat, FIELD.lon)}"><span class="rwy" style="transform:rotate(${rw ? rw.hdg : 20}deg)"></span><b>Серёдка</b></span>
+      <span class="mk sel" id="map-sel" style="left:${pt[0] * 100}%;top:${pt[1] * 100}%" ${MS.pt ? '' : 'hidden'}></span>
+      <span class="north" aria-hidden="true">${icon('navigation-arrow')}С</span>
+      <span class="scale" aria-hidden="true"><i></i>5 км</span>
+    </div>
+    <div class="map-side">
+      <section class="card"><h2>${icon('clock')}Время прогноза</h2>
+        <div class="tctl">
+          <button class="icon-btn" type="button" id="map-play" aria-label="${MS.play ? 'Пауза' : 'Проиграть 48 часов'}">${icon(MS.play ? 'pause' : 'play')}</button>
+          <div class="tsl"><output id="map-t">${esc(kLabel(MS.k))}</output>
+            <input type="range" id="map-k" min="0" max="${MAX_K}" step="1" value="${MS.k}" aria-label="Час прогноза">${tlHtml()}</div>
+        </div>
+        <p class="note">Полоса под ползунком: оценка вылета на аэродроме для ${esc(ac.name)}.</p>
+      </section>
+      <section class="card ro" id="map-ro" aria-live="polite">${mapReadout()}</section>
+      <section class="card">${acSelect('ac-map')}
+        <div class="legend" style="margin-top:12px"><span><i style="background:${MAPC[0]}"></i>порывы до 80% лимита</span><span><i style="background:${MAPC[1]}"></i>80-100%</span><span><i style="background:${MAPC[2]}"></i>выше ${esc(ac.wind)} м/с</span></div>
+      </section>
+    </div>
+  </div>
+  <p class="foot">Ветер на 10 м по сетке 5×5 точек модели Open-Meteo, между точками значения сглажены, мелкие вихри модель не видит. Снимок: Sentinel-2 cloudless 2020, s2maps.eu, EOX IT Services GmbH (содержит изменённые данные Copernicus Sentinel 2020).</p>`;
+}
+function setK(k) {
+  MS.k = k; if (anim) { anim.f = field(k); anim.redraw?.(); }
+  const o = $('#map-t'), r = $('#map-k'); if (o) o.textContent = kLabel(k); if (r && +r.value !== k) r.value = k;
+  const ro = $('#map-ro'); if (ro) ro.innerHTML = mapReadout();
+}
+function togglePlay(force) {
+  const on = force ?? !MS.play;
+  clearInterval(MS.play); MS.play = null;
+  if (on) MS.play = setInterval(() => setK(MS.k >= MAX_K ? 0 : MS.k + 1), 900);
+  const b = $('#map-play'); if (b) { b.innerHTML = icon(on ? 'pause' : 'play'); b.setAttribute('aria-label', on ? 'Пауза' : 'Проиграть 48 часов'); }
+}
+document.addEventListener('input', e => { if (e.target.id === 'map-k') { togglePlay(false); setK(+e.target.value); } });
+document.addEventListener('click', e => {
+  if (e.target.closest('#map-play')) return togglePlay();
+  if (e.target.closest('#map-reset')) { MS.pt = null; $('#map-sel').hidden = true; $('#map-ro').innerHTML = mapReadout(); return; }
+  const m = e.target.closest('#map'); if (!m) return;
+  const rc = m.getBoundingClientRect(); MS.pt = [(e.clientX - rc.left) / rc.width, (e.clientY - rc.top) / rc.height];
+  const sel = $('#map-sel'); sel.hidden = false; sel.style.left = MS.pt[0] * 100 + '%'; sel.style.top = MS.pt[1] * 100 + '%';
+  $('#map-ro').innerHTML = mapReadout();
+});
+
 // ---------- рендер и события ----------
-const RENDER = { now: viewNow, forecast: viewForecast, water: viewWater, reports: viewReports, settings: viewSettings };
-const AFTER = { forecast: afterForecast, water: afterWater };
+const RENDER = { now: viewNow, map: viewMap, forecast: viewForecast, water: viewWater, reports: viewReports, settings: viewSettings };
+const AFTER = { forecast: afterForecast, water: afterWater, map: startMap };
 function render() {
   const v = cur();
   VIEWS.forEach(k => { $('#v-' + k).hidden = k !== v; });
-  $$('.tab').forEach(t => { if (t.dataset.view === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
+  if (v !== 'map') { stopMap(); togglePlay(false); }
+  $$('.tab, #gear').forEach(t => { if (t.dataset.view === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
   const html = RENDER[v]();
   if (html != null) $('#v-' + v).innerHTML = html;
   AFTER[v]?.();
@@ -487,22 +655,28 @@ async function getJ(url, ms = 9000) {
   try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return await r.json(); }
   finally { clearTimeout(tm); }
 }
-async function load() {
+const sig = () => [F?.current?.time, Wt?.current?.time, D?.updated, G?.cur?.t].join('|');
+async function load(silent = false) {
   if (loading) return;
-  loading = true; const btn = $('#refresh'); btn.setAttribute('aria-busy', 'true'); btn.disabled = true; setStatus();
-  const [d, f, w] = await Promise.allSettled([getJ('data/aviation.json?t=' + Date.now()), getJ(om(FIELD)), getJ(om(WATER))]);
+  loading = true; const btn = $('#refresh');
+  if (!silent) { btn.setAttribute('aria-busy', 'true'); btn.disabled = true; }
+  setStatus();
+  const before = sig(), needGrid = !G || Date.now() - gAt > 15 * 60000;
+  const [d, f, w, g] = await Promise.allSettled([getJ('data/aviation.json?t=' + Date.now()), getJ(om(FIELD)), getJ(om(WATER)), needGrid ? getJ(gridUrl(), 12000) : Promise.reject(0)]);
   if (d.status === 'fulfilled') D = d.value;
-  if (f.status === 'fulfilled') { F = f.value; mode = 'live'; fetchedAt = Date.now(); }
+  if (f.status === 'fulfilled') { F = f.value; mode = 'live'; fetchedAt = checkedAt = Date.now(); }
   else if (D?.forecast?.field) { F = D.forecast.field; mode = 'cached'; fetchedAt = new Date(D.updated).getTime(); }
   else if (!F) mode = 'off';
-  if (w.status === 'fulfilled') Wt = w.value; else if (D?.forecast?.water) Wt = D.forecast.water;
+  if (w.status === 'fulfilled') Wt = w.value; else if (D?.forecast?.water && !Wt) Wt = D.forecast.water;
+  if (g.status === 'fulfilled' && Array.isArray(g.value)) { G = packGrid(g.value); gAt = Date.now(); }
+  else if (needGrid && !G && D?.grid) G = D.grid;
   loading = false; btn.removeAttribute('aria-busy'); btn.disabled = false;
-  render();
+  if (!silent || sig() !== before) render(); else setStatus();
 }
-$('#refresh').addEventListener('click', load);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - fetchedAt > 5 * 60000) load(); });
-setInterval(setStatus, 30000);
-setInterval(load, 15 * 60000);
+$('#refresh').addEventListener('click', () => load());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - checkedAt > 60000) load(true); });
+setInterval(setStatus, 1000);
+setInterval(() => { if (!document.hidden) load(true); }, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 load();

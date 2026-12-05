@@ -1,6 +1,6 @@
 // Сначала сеть, при отказе кэш: на аэродроме связь бывает слабой.
-const CACHE = 'seredka-v2';
-const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png',
+const CACHE = 'seredka-v3';
+const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'img/map-20km-sm.webp', 'img/map-20km.webp',
   'vendor/phosphor/style.css', 'vendor/phosphor/Phosphor.woff2',
   'vendor/fonts/geist-cyrillic-wght-normal.woff2', 'vendor/fonts/geist-latin-wght-normal.woff2',
   'vendor/fonts/geist-mono-cyrillic-wght-normal.woff2', 'vendor/fonts/geist-mono-latin-wght-normal.woff2'];

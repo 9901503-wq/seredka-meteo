@@ -19,6 +19,21 @@ const CURRENT = [
   'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
 ].join(',');
 
+// Сетка 5×5 точек на квадрат 20×20 км вокруг аэродрома и озера (для вкладки «Карта»)
+const BOX = { N: 58.17793, S: 57.99807, W: 28.00006, E: 28.33994 };
+const GN = 5, WV = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+const gridPts = [];
+for (let i = 0; i < GN; i++) for (let j = 0; j < GN; j++)
+  gridPts.push([+(BOX.S + (BOX.N - BOX.S) * i / (GN - 1)).toFixed(4), +(BOX.W + (BOX.E - BOX.W) * j / (GN - 1)).toFixed(4)]);
+const gridUrl = () => `https://api.open-meteo.com/v1/forecast?latitude=${gridPts.map(p => p[0])}&longitude=${gridPts.map(p => p[1])}` +
+  `&current=${WV}&hourly=${WV}&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
+// компактный вид: s/d/g[точка][час], cur.s/d/g[точка]
+const packGrid = arr => ({
+  time: arr[0].hourly.time,
+  s: arr.map(a => a.hourly.wind_speed_10m), d: arr.map(a => a.hourly.wind_direction_10m), g: arr.map(a => a.hourly.wind_gusts_10m),
+  cur: { t: arr[0].current.time, s: arr.map(a => a.current.wind_speed_10m), d: arr.map(a => a.current.wind_direction_10m), g: arr.map(a => a.current.wind_gusts_10m) },
+});
+
 export const forecastUrl = ({ lat, lon }) =>
   `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
   `&current=${CURRENT}&hourly=${HOURLY}&daily=sunrise,sunset` +
@@ -41,6 +56,7 @@ const jobs = {
   taf: () => getJson('https://aviationweather.gov/api/data/taf?ids=ULOO,ULLI&format=json'),
   field: () => getJson(forecastUrl(POINTS.field)),
   water: () => getJson(forecastUrl(POINTS.water)),
+  grid: () => getJson(gridUrl()),
 };
 
 for (const [k, fn] of Object.entries(jobs)) {
@@ -55,6 +71,8 @@ for (const [k, fn] of Object.entries(jobs)) {
       const best = {};
       for (const t of v) if (!best[t.icaoId] || t.issueTime > best[t.icaoId].issueTime) best[t.icaoId] = t;
       out.taf = Object.values(best);
+    } else if (k === 'grid') {
+      out.grid = packGrid(v);
     } else {
       out.forecast = { ...(out.forecast || {}), [k]: v };
     }
