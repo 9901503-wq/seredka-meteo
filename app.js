@@ -453,7 +453,7 @@ const toLL = (x, y) => { const m = mercY(BOX.N) - y * (mercY(BOX.N) - mercY(BOX.
 const kmBetween = (a, b) => { const dy = (b[0] - a[0]) * 111.2, dx = (b[1] - a[1]) * 111.32 * Math.cos(a[0] * Math.PI / 180); return { km: Math.hypot(dx, dy), brg: norm(Math.atan2(dx, dy) * 180 / Math.PI) }; };
 const MAPC = ['#7cf2a0', '#ffd24a', '#ff5a4e'];
 let G = null, gAt = 0;
-const MS = { k: 0, pt: null, play: null };
+const MS = { k: 0, pt: null, play: null, fs: false };
 const MAX_K = 47;
 const gh0 = () => { const from = Date.now() / 1000 - 3600; const i = G.time.findIndex(t => t >= from); return i < 0 ? 0 : i; };
 const kTime = k => k === 0 ? G.cur.t : G.time[Math.min(gh0() + k, G.time.length - 1)];
@@ -485,7 +485,7 @@ function startMap() {
   const cv = box.querySelector('canvas'), ctx = cv.getContext('2d');
   const a = anim = { f: field(MS.k), raf: 0, parts: [], W: 0, H: 0 };
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const spawn = p => { p.x = Math.random(); p.y = Math.random(); p.age = 0; p.life = 40 + Math.random() * 70 | 0; return p; };
+  const spawn = p => { p.x = Math.random(); p.y = Math.random(); p.age = 0; p.life = 90 + Math.random() * 110 | 0; return p; };
   const statik = () => {
     ctx.clearRect(0, 0, a.W, a.H);
     const n = 8, lim = acSel().wind;
@@ -499,17 +499,17 @@ function startMap() {
   };
   const size = () => {
     a.W = box.clientWidth; a.H = box.clientHeight; cv.width = a.W * dpr; cv.height = a.H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    a.parts = Array.from({ length: Math.min(1200, Math.round(a.W * a.H / 380)) }, () => { const p = spawn({}); p.age = Math.random() * p.life | 0; return p; });
+    a.parts = Array.from({ length: Math.min(650, Math.round(a.W * a.H / 750)) }, () => { const p = spawn({}); p.age = Math.random() * p.life | 0; return p; });
     if (RM.matches) statik();
   };
   a.ro = new ResizeObserver(size); a.ro.observe(box); size();
   a.redraw = () => { if (RM.matches) statik(); };
   if (RM.matches) return;
-  const K = 0.0006, buckets = [[], [], []];
+  const K = 0.00026, buckets = [[], [], []];
   const tick = () => {
     if (!box.isConnected) return stopMap();
     const lim = acSel().wind;
-    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.075)'; ctx.fillRect(0, 0, a.W, a.H);
+    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.045)'; ctx.fillRect(0, 0, a.W, a.H);
     ctx.globalCompositeOperation = 'source-over';
     buckets[0].length = buckets[1].length = buckets[2].length = 0;
     for (const p of a.parts) {
@@ -518,7 +518,7 @@ function startMap() {
       p.x = nx; p.y = ny;
       if (++p.age > p.life || nx < 0 || nx > 1 || ny < 0 || ny > 1) spawn(p);
     }
-    ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.lineWidth = 1.4; ctx.lineCap = 'round'; ctx.globalAlpha = .8;
     buckets.forEach((b, i) => { if (!b.length) return; ctx.strokeStyle = MAPC[i]; ctx.beginPath(); for (let q = 0; q < b.length; q += 4) { ctx.moveTo(b[q], b[q + 1]); ctx.lineTo(b[q + 2], b[q + 3]); } ctx.stroke(); });
     a.raf = requestAnimationFrame(tick);
   };
@@ -531,11 +531,11 @@ function mapReadout() {
   const pt = MS.pt || toXY(FIELD.lat, FIELD.lon), s = sample(f, pt[0], pt[1]), lv = lvlOf(s.g, ac.wind);
   let title = 'Серёдка, ULOR';
   if (MS.pt) { const ll = toLL(pt[0], pt[1]), r = kmBetween([FIELD.lat, FIELD.lon], ll); title = r.km < 0.6 ? 'У аэродрома' : `${r1(r.km)} км на ${compass(r.brg)} от аэродрома`; }
-  const st = [['check-circle', 'В пределах лимита'], ['warning', 'Порывы близко к лимиту'], ['x-circle', 'Порывы выше лимита']][lv];
+  const st = [['check-circle', 'Ниже лимита'], ['warning', 'Близко к лимиту'], ['x-circle', 'Выше лимита']][lv];
   return `<div class="ro-h"><span>${esc(title)}</span>${MS.pt ? `<button class="linkbtn" type="button" id="map-reset">${icon('crosshair')}К аэродрому</button>` : ''}</div>
-    <div class="ro-v"><div class="speed">${r1(s.s)} <small>м/с</small></div><span class="ro-arrow" style="transform:rotate(${s.dir + 180}deg)">${icon('arrow-up')}</span></div>
-    <div class="dir">${r0(s.dir)}° ${compass(s.dir)}, порывы ${r1(s.g)} м/с</div>
-    <span class="pill v${lv}">${icon(st[0])}${st[1]} ${esc(ac.wind)} м/с</span>`;
+    <div class="ro-row"><span class="ro-arrow" style="transform:rotate(${s.dir + 180}deg)">${icon('arrow-up')}</span>
+      <div class="ro-txt"><b>${r1(s.s)} <small>м/с</small></b><span>${r0(s.dir)}° ${compass(s.dir)}, порывы ${r1(s.g)} м/с</span></div>
+      <span class="pill v${lv}">${icon(st[0])}${st[1]}</span></div>`;
 }
 function tlHtml() {
   if (!F) return '';
@@ -550,37 +550,50 @@ const kLabel = k => k === 0 ? `Сейчас, ${hhmm(G.cur.t)}` : `${dayLong(kTim
 function viewMap() {
   if (!G) return loading ? null : emptyState();
   const ac = acSel(), rw = S.runways[0];
-  const ff = toXY(FIELD.lat, FIELD.lon), pt = MS.pt || ff;
+  const pt = MS.pt || toXY(FIELD.lat, FIELD.lon);
   const amph = S.aircraft.find(a => a.water);
   return `
-  <div class="cols map-cols">
+  <div class="mapwrap${MS.fs ? ' fs' : ''}" id="mapwrap">
     <div class="map" id="map" role="img" aria-label="Спутниковая карта 20 на 20 километров вокруг аэродрома Серёдка с анимацией ветра. Нажмите на точку карты, чтобы узнать ветер в ней.">
-      <img src="img/map-20km.webp" srcset="img/map-20km-sm.webp 800w, img/map-20km.webp 1600w" sizes="(min-width:900px) 560px, 100vw" alt="" width="1600" height="1600" decoding="async">
+      <img src="img/map-20km.webp" srcset="img/map-20km-sm.webp 800w, img/map-20km.webp 1600w" sizes="(min-width:900px) 620px, 100vw" alt="" width="1600" height="1600" decoding="async">
       <canvas></canvas>
-      <span class="lbl lake" style="${pctPos(58.075, 28.035)}">Псковское<br>озеро</span>
+      <span class="lbl" style="${pctPos(58.075, 28.035)}">Псковское<br>озеро</span>
       ${amph ? `<span class="mk wpt" style="${pctPos(WATER.lat, WATER.lon)}" title="Точка прогноза для воды">${icon('waves')}</span>` : ''}
       <span class="mk fld" style="${pctPos(FIELD.lat, FIELD.lon)}"><span class="rwy" style="transform:rotate(${rw ? rw.hdg : 20}deg)"></span><b>Серёдка</b></span>
       <span class="mk sel" id="map-sel" style="left:${pt[0] * 100}%;top:${pt[1] * 100}%" ${MS.pt ? '' : 'hidden'}></span>
-      <span class="north" aria-hidden="true">${icon('navigation-arrow')}С</span>
+      <button class="map-btn" type="button" id="map-fs" aria-label="${MS.fs ? 'Свернуть карту' : 'Карта во весь экран'}">${icon(MS.fs ? 'corners-in' : 'corners-out')}</button>
+      <span class="north" aria-hidden="true">С</span>
       <span class="scale" aria-hidden="true"><i></i>5 км</span>
     </div>
-    <div class="map-side">
-      <section class="card"><h2>${icon('clock')}Время прогноза</h2>
-        <div class="tctl">
-          <button class="icon-btn" type="button" id="map-play" aria-label="${MS.play ? 'Пауза' : 'Проиграть 48 часов'}">${icon(MS.play ? 'pause' : 'play')}</button>
-          <div class="tsl"><output id="map-t">${esc(kLabel(MS.k))}</output>
-            <input type="range" id="map-k" min="0" max="${MAX_K}" step="1" value="${MS.k}" aria-label="Час прогноза">${tlHtml()}</div>
-        </div>
-        <p class="note">Полоса под ползунком: оценка вылета на аэродроме для ${esc(ac.name)}.</p>
-      </section>
-      <section class="card ro" id="map-ro" aria-live="polite">${mapReadout()}</section>
-      <section class="card">${acSelect('ac-map')}
-        <div class="legend" style="margin-top:12px"><span><i style="background:${MAPC[0]}"></i>порывы до 80% лимита</span><span><i style="background:${MAPC[1]}"></i>80-100%</span><span><i style="background:${MAPC[2]}"></i>выше ${esc(ac.wind)} м/с</span></div>
-      </section>
+    <div class="mside">
+    <section class="card mpanel">
+      <div class="tctl">
+        <button class="icon-btn" type="button" id="map-play" aria-label="${MS.play ? 'Пауза' : 'Проиграть 48 часов'}">${icon(MS.play ? 'pause' : 'play')}</button>
+        <div class="tsl"><output id="map-t">${esc(kLabel(MS.k))}</output>
+          <input type="range" id="map-k" min="0" max="${MAX_K}" step="1" value="${MS.k}" aria-label="Час прогноза">${tlHtml()}</div>
+      </div>
+      <div class="ro" id="map-ro" aria-live="polite">${mapReadout()}</div>
+    </section>
+  <section class="card mset">
+    ${acSelect('ac-map')}
+    <div class="legend"><span><i style="background:${MAPC[0]}"></i>порывы ниже 80% лимита</span><span><i style="background:${MAPC[1]}"></i>80-100%</span><span><i style="background:${MAPC[2]}"></i>выше ${esc(ac.wind)} м/с</span></div>
+    <p class="note">Полоса под ползунком показывает оценку вылета с аэродрома по часам: зелёный летаем, жёлтый на грани, красный не летаем, серый темно.</p>
+  </section>
     </div>
   </div>
   <p class="foot">Ветер на 10 м по сетке 5×5 точек модели Open-Meteo, между точками значения сглажены, мелкие вихри модель не видит. Снимок: Sentinel-2 cloudless 2020, s2maps.eu, EOX IT Services GmbH (содержит изменённые данные Copernicus Sentinel 2020).</p>`;
 }
+function setFs(on) {
+  MS.fs = on;
+  const w = $('#mapwrap'); if (w) w.classList.toggle('fs', on);
+  document.documentElement.classList.toggle('noscroll', on);
+  const b = $('#map-fs'); if (b) { b.innerHTML = icon(on ? 'corners-in' : 'corners-out'); b.setAttribute('aria-label', on ? 'Свернуть карту' : 'Карта во весь экран'); }
+  const de = document.documentElement;
+  if (on && !document.fullscreenElement && de.requestFullscreen) de.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && MS.fs) setFs(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && MS.fs) setFs(false); });
 function setK(k) {
   MS.k = k; if (anim) { anim.f = field(k); anim.redraw?.(); }
   const o = $('#map-t'), r = $('#map-k'); if (o) o.textContent = kLabel(k); if (r && +r.value !== k) r.value = k;
@@ -595,6 +608,7 @@ function togglePlay(force) {
 document.addEventListener('input', e => { if (e.target.id === 'map-k') { togglePlay(false); setK(+e.target.value); } });
 document.addEventListener('click', e => {
   if (e.target.closest('#map-play')) return togglePlay();
+  if (e.target.closest('#map-fs')) return setFs(!MS.fs);
   if (e.target.closest('#map-reset')) { MS.pt = null; $('#map-sel').hidden = true; $('#map-ro').innerHTML = mapReadout(); return; }
   const m = e.target.closest('#map'); if (!m) return;
   const rc = m.getBoundingClientRect(); MS.pt = [(e.clientX - rc.left) / rc.width, (e.clientY - rc.top) / rc.height];
@@ -608,10 +622,12 @@ const AFTER = { forecast: afterForecast, water: afterWater, map: startMap };
 function render() {
   const v = cur();
   VIEWS.forEach(k => { $('#v-' + k).hidden = k !== v; });
-  if (v !== 'map') { stopMap(); togglePlay(false); }
+  if (v !== 'map') { stopMap(); togglePlay(false); if (MS.fs) setFs(false); }
   $$('.tab, #gear').forEach(t => { if (t.dataset.view === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
   const html = RENDER[v]();
-  if (html != null) $('#v-' + v).innerHTML = html;
+  const sec = $('#v-' + v);
+  if (html != null) sec.innerHTML = html;
+  else if (!sec.innerHTML.trim()) sec.innerHTML = '<div class="sk" style="height:340px"></div><div class="sk" style="height:150px;margin-top:12px"></div>';
   AFTER[v]?.();
   setStatus();
 }
@@ -678,6 +694,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && Da
 setInterval(setStatus, 1000);
 setInterval(() => { if (!document.hidden) load(true); }, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-render();
 load();
+render();
 }
