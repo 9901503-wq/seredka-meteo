@@ -1,699 +1,457 @@
-{
-'use strict';
-// ---------- константы и настройки ----------
-const FIELD = { lat: 58.1416, lon: 28.2037 };
-const WATER = { lat: 58.03, lon: 28.1 };
-const KEY = 'seredka-meteo-v1';
-const DEFAULTS = {
-  decl: 10.7,
-  runways: [{ name: 'Асфальт', hdg: 20 }],
-  aircraft: [
-    { name: 'Л-145 (амфибия)', cross: 6, wind: 12, water: 8 },
-    { name: 'Аэропракт A-22LS', cross: 6, wind: 12 },
-    { name: 'Аэропракт A-22-912', cross: 6, wind: 12 },
-    { name: 'Savanna', cross: 6, wind: 12 },
-    { name: 'CH-650', cross: 6, wind: 12 },
-    { name: 'Борей', cross: 5, wind: 10 },
-    { name: 'TL-232 Condor', cross: 6, wind: 12 },
-    { name: 'Автожир MTO-Sport 914', cross: 8, wind: 14 },
-    { name: 'Автожир Nordman Sky', cross: 8, wind: 14 },
-  ],
-  sel: 0,
-};
-const clone = o => JSON.parse(JSON.stringify(o));
-let S;
-try { S = JSON.parse(localStorage.getItem(KEY)) || null; } catch { S = null; }
-if (!S || !Array.isArray(S.aircraft) || !Array.isArray(S.runways)) S = clone(DEFAULTS);
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+import * as C from './core.js';
+import { createMap, gridUrl, packGrid } from './map.js';
+const { ok, r1, r0, pad3, hhmm, norm, compass, LBL } = C;
 
-// ---------- утилиты ----------
+// ---------- хранилище ----------
+const KEY = 'seredka-meteo-v1', CACHE = 'seredka-cache-v2', MAN = 'seredka-wind-v1';
+const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+let S = C.fixSettings(read(KEY));
+const save = () => write(KEY, S);
+// F поле, W вода, G сетка карты, M три модели, MET сводки, TAF; at: время получения каждого источника, мс
+const X = { F: null, W: null, G: null, M: null, MET: {}, TAF: [], at: {}, ...(read(CACHE) || {}) };
+let man = read(MAN), mode = 'field', start = null, day = 0, loading = false, dragging = false, installEvt = null, shown = '';
+
+// ---------- мелочи ----------
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const r1 = v => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',');
-const r0 = v => Math.round(v);
-const pad = n => String(n).padStart(2, '0');
-const pad3 = n => String(Math.round(n) % 360).padStart(3, '0');
-const TZ = { timeZone: 'Europe/Moscow' };
-const hhmm = t => new Date(t * 1000).toLocaleTimeString('ru-RU', { ...TZ, hour: '2-digit', minute: '2-digit' });
-const hh = t => new Date(t * 1000).toLocaleTimeString('ru-RU', { ...TZ, hour: '2-digit' });
-const dayKey = t => new Date(t * 1000).toLocaleDateString('ru-RU', TZ);
-const dayShort = t => new Date(t * 1000).toLocaleDateString('ru-RU', { ...TZ, weekday: 'short' });
-const dayLong = t => {
-  const k = dayKey(t), now = Date.now() / 1000;
-  if (k === dayKey(now)) return 'Сегодня';
-  if (k === dayKey(now + 86400)) return 'Завтра';
-  return new Date(t * 1000).toLocaleDateString('ru-RU', { ...TZ, weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, c => c.toUpperCase());
-};
-const norm = a => ((a % 360) + 360) % 360;
-const magNum = h => pad(Math.round(norm(h - S.decl) / 10) || 36);
-const rwyName = h => `${magNum(h)}/${magNum(h + 180)}`;
-const COMPASS = ['С', 'ССВ', 'СВ', 'ВСВ', 'В', 'ВЮВ', 'ЮВ', 'ЮЮВ', 'Ю', 'ЮЮЗ', 'ЮЗ', 'ЗЮЗ', 'З', 'ЗСЗ', 'СЗ', 'ССЗ'];
-const compass = d => COMPASS[Math.round(norm(d) / 22.5) % 16];
-const WMO = c => c == null ? 'нет данных' : c === 0 ? 'Ясно' : c <= 1 ? 'Малооблачно' : c === 2 ? 'Переменная облачность' : c === 3 ? 'Пасмурно'
-  : c <= 48 ? 'Туман' : c <= 55 ? 'Морось' : c <= 57 ? 'Ледяная морось' : c <= 65 ? 'Дождь' : c <= 67 ? 'Ледяной дождь'
-  : c <= 77 ? 'Снег' : c <= 82 ? 'Ливень' : c <= 86 ? 'Снегопад' : c === 95 ? 'Гроза' : 'Гроза с градом';
-const WMO_ICON = c => c == null ? 'cloud' : c <= 1 ? 'sun' : c <= 3 ? 'cloud' : c <= 48 ? 'cloud-fog' : c <= 67 ? 'cloud-rain' : c <= 86 ? 'cloud-snow' : 'cloud-lightning';
-const icon = (n, extra = '') => `<i class="ph ph-${n}" aria-hidden="true"${extra}></i>`;
+const now = () => Date.now() / 1000;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])).replace(/ м\/с/g, '\u00a0м/\u2060с');
+const icon = n => `<svg class="i" aria-hidden="true"><use href="vendor/icons.svg#${n}"/></svg>`;
+const VI = ['check-circle-f', 'warning-f', 'x-circle-f', 'moon-stars-f', 'question-f'];
+const lim = v => String(v).replace('.', ',');
+const low1 = s => s.replace(/^./, c => c.toLowerCase());
+const up1 = s => s.replace(/^./, c => c.toUpperCase());
+const focus = s => $(s)?.focus({ preventScroll: true });
+const ac = () => S.aircraft[S.sel] || S.aircraft[0];
+const isWater = () => mode === 'water' && !!ac().water;
+const src = () => isWater() ? X.W : X.F;
+const tag = l => `<span class="tag l${l}">${icon(VI[l])}${LBL[l]}</span>`;
+const VIEWS = ['flight', 'week', 'map', 'reports', 'fleet'];
+const TITLE = { flight: 'Полёт', week: 'Неделя', map: 'Карта ветра', reports: 'Сводки', fleet: 'Парк' };
+const OLD = { now: 'flight', forecast: 'flight', water: 'flight', settings: 'fleet' };
+const view = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : OLD[h] || 'flight'; };
 
-// ---------- расчёты ----------
-function bestEnd(wdir, v) {
-  let best = null;
-  for (const r of S.runways) for (const h of [r.hdg, r.hdg + 180]) {
-    const a = (wdir - h) * Math.PI / 180;
-    const c = { rw: r, hdg: norm(h), head: v * Math.cos(a), cross: v * Math.sin(a), num: magNum(h) };
-    if (!best || Math.abs(c.cross) < Math.abs(best.cross) - 1e-6 || (Math.abs(Math.abs(c.cross) - Math.abs(best.cross)) < 1e-6 && c.head > best.head)) best = c;
-  }
-  return best;
+function toast(msg, undo, label = 'Вернуть') {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button">${label}</button>` : ''}`; t.hidden = false;
+  if (undo) t.querySelector('button').onclick = () => { t.hidden = true; undo(); };
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, undo ? 7000 : 2600);
 }
-const carb = (T, rh) => (T < -10 || T > 30) ? 0 : rh >= 80 ? 2 : rh >= 60 ? 1 : 0;
-const cloudBase = (T, Td, low) => low >= 50 ? Math.max(30, (T - Td) * 125) : null;
-function isDark(t, sun) {
-  for (let i = 0; i < sun.sunrise.length; i++)
-    if (dayKey(sun.sunrise[i]) === dayKey(t)) return t < sun.sunrise[i] - 1200 || t > sun.sunset[i] + 1200;
-  return false;
-}
-// 0 летаем, 1 на грани, 2 не летаем, 3 темно
-function verdict(w, ac, opt = {}) {
-  const why = []; let lvl = 0;
-  const up = (l, s) => { lvl = Math.max(lvl, l); why.push(s); };
-  if (opt.dark) { const wx = verdict(w, ac, { ...opt, dark: false }); return { lvl: 3, why: ['тёмное время суток', ...(wx.lvl ? wx.why : [])] }; }
-  const lim = opt.water ? (ac.water || ac.wind) : ac.wind;
-  if (!opt.water) {
-    const e = bestEnd(w.dir, w.spd), cx = Math.abs(e.cross), cg = cx * (w.gust / Math.max(w.spd, 0.1));
-    if (cx > ac.cross) up(2, `боковой ${r1(cx)} м/с при лимите ${ac.cross}`);
-    else if (cg > ac.cross) up(1, `боковой в порыве ${r1(cg)} м/с`);
-    else if (cx > ac.cross * 0.75) up(1, `боковой ${r1(cx)} м/с, близко к лимиту`);
-  }
-  if (w.gust > lim) up(2, `порывы ${r1(w.gust)} м/с при лимите ${lim}`);
-  else if (w.gust > lim * 0.8) up(1, `порывы ${r1(w.gust)} м/с`);
-  if (w.code >= 95) up(2, 'гроза');
-  else if ([56, 57, 66, 67].includes(w.code)) up(2, 'ледяные осадки');
-  else if (w.code >= 45 && w.code <= 48) up(2, 'туман');
-  if (w.base != null && w.base < 150) up(2, `облачность около ${r0(w.base / 10) * 10} м`);
-  else if (w.base != null && w.base < 300) up(1, `облачность около ${r0(w.base / 10) * 10} м`);
-  if (w.vis != null && w.vis < 1500) up(2, `видимость ${r1(w.vis / 1000)} км`);
-  else if (w.vis != null && w.vis < 5000) up(1, `видимость ${r1(w.vis / 1000)} км`);
-  if (w.prec >= 1) up(1, `осадки ${r1(w.prec)} мм/ч`);
-  return { lvl, why: why.length ? why : ['в пределах ограничений'] };
-}
-const LBL = ['Летаем', 'На грани', 'Не летаем', 'Темно'];
-const VICON = ['check-circle', 'warning', 'x-circle', 'moon-stars'];
-const pill = v => `<span class="pill v${v.lvl}">${icon(VICON[v.lvl])}${LBL[v.lvl]}</span>`;
+const saved = msg => toast(save() ? msg : 'Не удалось сохранить: в браузере закрыто хранилище');
 
-function hours(f, n = 48) {
-  const h = f.hourly, from = Date.now() / 1000 - 3600, out = [];
-  for (let i = 0; i < h.time.length && out.length < n; i++) {
-    if (h.time[i] < from) continue;
-    const T = h.temperature_2m[i], Td = h.dew_point_2m[i];
-    out.push({ t: h.time[i], spd: h.wind_speed_10m[i], dir: h.wind_direction_10m[i], gust: h.wind_gusts_10m[i],
-      s80: h.wind_speed_80m[i], d80: h.wind_direction_80m[i], T, Td, rh: h.relative_humidity_2m[i], code: h.weather_code[i],
-      prec: h.precipitation[i], pp: h.precipitation_probability[i], vis: h.visibility[i], low: h.cloud_cover_low[i],
-      base: cloudBase(T, Td, h.cloud_cover_low[i]) });
-  }
-  return out;
-}
-function nowOf(f) {
-  const c = f.current;
-  return { t: c.time, spd: c.wind_speed_10m, dir: c.wind_direction_10m, gust: c.wind_gusts_10m, T: c.temperature_2m,
-    Td: c.dew_point_2m, rh: c.relative_humidity_2m, code: c.weather_code, prec: c.precipitation, vis: c.visibility,
-    low: c.cloud_cover_low, p: c.pressure_msl, base: cloudBase(c.temperature_2m, c.dew_point_2m, c.cloud_cover_low) };
-}
-function windows(hs, ac, sun, water) {
-  const days = [];
-  for (const h of hs) {
-    const k = dayKey(h.t); let d = days.find(x => x.k === k);
-    if (!d) days.push(d = { k, t: h.t, list: [] });
-    d.list.push({ t: h.t, ok: verdict(h, ac, { dark: isDark(h.t, sun), water }).lvl === 0 });
-  }
-  return days.map(d => {
-    const runs = []; let cur = null;
-    for (const x of d.list) { if (x.ok) { if (!cur) cur = { a: x.t, b: x.t }; else cur.b = x.t; } else if (cur) { runs.push(cur); cur = null; } }
-    if (cur) runs.push(cur);
-    return { t: d.t, runs };
-  });
-}
-const runTxt = r => `${hh(r.a)}:00-${hh(r.b + 3600)}:00`;
-
-// ---------- графика ----------
-function diagram(w) {
-  const rw = S.runways.map(r => `<g transform="rotate(${r.hdg} 150 150)">
-      <rect x="137" y="58" width="26" height="184" rx="4" fill="var(--asph)"/>
-      <path d="M150 84v132" stroke="#fff" stroke-width="2" stroke-dasharray="10 9" opacity=".75"/>
-      <text x="150" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">${esc(magNum(r.hdg))}</text>
-      <text x="150" y="74" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">${esc(magNum(r.hdg + 180))}</text></g>`).join('');
-  const ticks = Array.from({ length: 36 }, (_, i) => `<path d="M150 ${i % 9 ? 20 : 14}V26" stroke="var(--mute)" stroke-width="${i % 9 ? 1 : 2}" transform="rotate(${i * 10} 150 150)"/>`).join('');
-  const len = Math.min(72, 24 + w.spd * 6);
-  return `<svg class="dia" viewBox="0 0 300 300" role="img" aria-label="Схема полосы: ветер ${r0(w.dir)} градусов, ${r1(w.spd)} метра в секунду">
-    <circle cx="150" cy="150" r="134" fill="var(--surface-2)"/>
-    ${ticks}
-    <text x="150" y="46" text-anchor="middle" font-size="14" font-weight="800" fill="var(--ink)">С</text>
-    <text x="258" y="155" text-anchor="middle" font-size="13" fill="var(--mute)">В</text>
-    <text x="150" y="266" text-anchor="middle" font-size="13" fill="var(--mute)">Ю</text>
-    <text x="42" y="155" text-anchor="middle" font-size="13" fill="var(--mute)">З</text>
-    ${rw}
-    <g id="arrow" style="transform-origin:150px 150px;transform:rotate(${w.dir}deg)">
-      <path d="M150 ${46 + 72 - len}V112" stroke="var(--accent)" stroke-width="9" stroke-linecap="round"/>
-      <path d="M134 104L150 130L166 104Z" fill="var(--accent)"/>
-    </g>
-  </svg>`;
-}
-// линии серий, пунктир лимита, ночные полосы, полоса оценок по часам
-function chart(box, hs, series, limit, lvls, sun, selIdx, onPick) {
-  if (!box) return;
-  const svg = box.querySelector('svg');
-  const draw = () => {
-    const W = box.clientWidth, H = box.clientHeight; if (!W || !H || !hs.length) return;
-    const L = 30, R = 8, T = 10, B = 36, ph = H - T - B, pw = W - L - R;
-    const vmax = Math.max(limit * 1.25, ...hs.map(h => Math.max(...series.map(s => s.val(h))))) || 10;
-    const top = Math.ceil(vmax / 5) * 5;
-    const x = i => L + (hs.length < 2 ? 0 : i * pw / (hs.length - 1)), y = v => T + ph - v / top * ph;
-    const step = pw / Math.max(hs.length - 1, 1);
-    let g = '';
-    hs.forEach((h, i) => { if (isDark(h.t, sun)) g += `<rect x="${x(i) - step / 2}" y="${T}" width="${step + .5}" height="${ph}" fill="var(--night)" opacity=".7"/>`; });
-    for (let v = 0; v <= top; v += 5) g += `<path d="M${L} ${y(v)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--mute)">${v}</text>`;
-    g += `<path d="M${L} ${y(limit)}H${W - R}" stroke="var(--stop)" stroke-width="1.5" stroke-dasharray="5 4"/>`;
-    for (const s of series) {
-      const d = hs.map((h, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(s.val(h)).toFixed(1)}`).join('');
-      if (s.area) g += `<path d="${d}L${x(hs.length - 1)} ${y(0)}L${x(0)} ${y(0)}Z" fill="${s.color}" opacity=".12"/>`;
-      g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
-    }
-    const cls = ['var(--go)', 'var(--warn)', 'var(--stop)', 'var(--night-ink)'];
-    hs.forEach((h, i) => { g += `<rect x="${x(i) - step / 2}" y="${H - B + 6}" width="${step + .5}" height="6" fill="${cls[lvls[i]]}" opacity="${lvls[i] === 3 ? .35 : 1}"/>`; });
-    const every = pw < 420 ? 12 : 6;
-    hs.forEach((h, i) => { const hr = +hh(h.t); if (hr % every === 0) g += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--mute)">${hr === 0 ? dayShort(h.t) : hr + ':00'}</text>`; });
-    if (selIdx != null && hs[selIdx]) g += `<path d="M${x(selIdx)} ${T}V${H - B + 12}" stroke="var(--ink)" stroke-width="1.5"/>` + series.map(s => `<circle cx="${x(selIdx)}" cy="${y(s.val(hs[selIdx]))}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`).join('');
-    svg.innerHTML = g;
-    svg.onpointerdown = svg.onpointermove = e => {
-      if (e.type === 'pointermove' && !e.buttons && e.pointerType !== 'mouse') return;
-      const rc = svg.getBoundingClientRect(); const i = Math.round((e.clientX - rc.left - L) / step);
-      if (i >= 0 && i < hs.length && i !== selIdx && onPick) onPick(i);
-    };
-  };
-  if (box._ro) box._ro.disconnect();
-  box._ro = new ResizeObserver(draw); box._ro.observe(box); draw();
+// ---------- свежесть ----------
+const ageS = water => X.at[water ? 'W' : 'F'] ? (Date.now() - X.at[water ? 'W' : 'F']) / 1000 : Infinity;
+const dAge = () => C.dur(ageS(false));
+const ago = ms => { const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 5 ? 'только что' : s < 60 ? `${s} с назад` : `${Math.round(s / 60)} мин назад`; };
+function status() {
+  const u = $('#upd'), last = X.at.C, live = last && Date.now() - last < 180000;
+  const txt = !X.F ? (loading ? 'Загрузка' : 'Нет связи') : live ? (ageS(false) > 5400 ? `Прогнозу ${dAge()}` : `Обновлено ${ago(last)}`) : loading ? 'Обновление' : `Нет связи, прогнозу ${dAge()}`;
+  if (u.textContent !== txt) u.textContent = txt;
+  u.classList.toggle('bad', !live && !loading);
+  // голосом озвучивается только смена состояния, а не каждая секунда
+  const st = loading ? '' : !X.F ? 'Нет данных' : live ? 'Данные свежие' : 'Нет связи, показан сохранённый прогноз';
+  if (st && $('#sr').textContent !== st) $('#sr').textContent = st;
 }
 
-// ---------- METAR / TAF ----------
-const KT = 0.5144;
-const CLD = { FEW: 'незначительная', SCT: 'рассеянная', BKN: 'значительная', OVC: 'сплошная', VV: 'вертикальная видимость', CAVOK: 'CAVOK', CLR: 'нет', SKC: 'нет', NSC: 'нет значимой' };
-const WX = [['TS', 'гроза'], ['FZ', 'переохлаждённый'], ['SH', 'ливневый'], ['DZ', 'морось'], ['RA', 'дождь'], ['SN', 'снег'], ['SG', 'снежные зёрна'], ['PL', 'ледяная крупа'], ['GR', 'град'], ['GS', 'крупа'], ['BR', 'дымка'], ['FG', 'туман'], ['HZ', 'мгла'], ['BL', 'метель'], ['DR', 'позёмок']];
-const wxRu = s => s ? s.split(' ').map(tok => {
-  const p = tok.startsWith('-') ? 'слабый ' : tok.startsWith('+') ? 'сильный ' : ''; const rest = tok.replace(/^[-+]/, '');
-  const words = WX.filter(([k]) => rest.includes(k)).map(([, v]) => v); return p + (words.join(' ') || tok);
-}).join(', ') : '';
-const visRu = v => { if (v == null) return 'нет данных'; if (String(v).includes('+')) return '10 км и более'; const n = parseFloat(v); return isNaN(n) ? String(v) : `${r1(n * 1.609)} км`; };
-const cloudsRu = cl => (cl || []).map(c => `${CLD[c.cover] || c.cover}${c.base != null ? ' ' + r0(c.base * 0.3048 / 10) * 10 + ' м' : ''}`).join(', ') || 'нет значимой';
-function decodeMetar(m) {
-  const out = [];
-  const wd = m.wdir === 'VRB' ? 'переменный' : `${m.wdir}° (${compass(m.wdir)})`;
-  out.push(['wind', `Ветер ${wd}, ${r0((m.wspd || 0) * KT)} м/с${m.wgst ? `, порывы ${r0(m.wgst * KT)} м/с` : ''}`]);
-  out.push(['eye', `Видимость ${visRu(m.visib)}`]);
-  if (m.wxString) out.push(['cloud-rain', `Явления: ${wxRu(m.wxString)}`]);
-  out.push(['cloud', `Облачность: ${cloudsRu(m.clouds)}`]);
-  out.push(['thermometer-simple', `Температура ${m.temp}°, точка росы ${m.dewp}°`]);
-  out.push(['gauge', `QNH ${m.altim} гПа`]);
-  const q = /QFE(\d{3})\/(\d{3,4})/.exec(m.rawOb || ''); if (q) out.push(['gauge', `QFE ${q[1]} мм рт. ст. (${q[2]} гПа), для аэродрома ${m.icaoId}`]);
-  return out;
+// Полёт с учётом возраста прогноза: старый прогноз не может дать «Летаем»
+function assess(a, opt = {}) {
+  const water = opt.water ?? isWater();
+  return C.flight(water ? X.W : X.F, a, S, { start: opt.start ?? null, now: now(), water, man, age: ageS(water) });
 }
-function decodeTaf(t) {
-  return (t.fcsts || []).map(f => {
-    const kind = f.fcstChange ? ({ TEMPO: 'временами', BECMG: 'изменение', FM: 'с этого времени', PROB: 'вероятно' }[f.fcstChange] || f.fcstChange) : 'основной прогноз';
-    const bits = [];
-    if (f.wspd != null) bits.push(`ветер ${f.wdir === 'VRB' ? 'переменный' : f.wdir + '°'} ${r0(f.wspd * KT)}${f.wgst ? '-' + r0(f.wgst * KT) : ''} м/с`);
-    if (f.visib != null) bits.push(`видимость ${visRu(f.visib)}`);
-    if (f.wxString) bits.push(wxRu(f.wxString));
-    if (f.clouds && f.clouds.length) bits.push(`облачность ${cloudsRu(f.clouds)}`);
-    return ['clock', `${hhmm(f.timeFrom)}-${hhmm(f.timeTo)}, ${kind}${f.probability ? ' ' + f.probability + '%' : ''}: ${bits.join(', ') || 'без изменений'}`];
-  });
-}
-const li = ([i, s]) => `<li>${icon(i)}<span>${esc(s)}</span></li>`;
-function station(icao, open) {
-  const m = (D?.metar || []).find(x => x.icaoId === icao), t = (D?.taf || []).find(x => x.icaoId === icao);
-  const name = icao === 'ULOO' ? 'Псков, ULOO' : 'Пулково, ULLI';
-  if (!m && !t) return `<details><summary>${name}<small>нет сводок</small>${icon('caret-down')}</summary><p class="note">Сводки по станции пока не получены.</p></details>`;
-  const age = m ? Math.max(0, Math.round((Date.now() / 1000 - m.obsTime) / 60)) : null;
-  return `<details ${open ? 'open' : ''}><summary>${name}${age != null ? `<small>METAR ${age} мин назад</small>` : ''}${icon('caret-down')}</summary>
-    ${m ? `<pre>${esc(m.rawOb)}</pre><ul class="dec">${decodeMetar(m).map(li).join('')}</ul>` : ''}
-    ${t ? `<pre>${esc(t.rawTAF)}</pre><ul class="dec">${decodeTaf(t).map(li).join('')}</ul>` : ''}</details>`;
+let dcache = { k: '', v: [] };
+function allDays(a = ac(), water = isWater()) {
+  const k = [X.at.F, X.at.W, X.at.C, man?.t, S.dur, S.twi, S.decl, JSON.stringify(S.runways), JSON.stringify(a), water, Math.floor(now() / 60), ageS(water) > 43200, ageS(water) > 86400].join('|');
+  if (dcache.k !== k) dcache = { k, v: C.days(water ? X.W : X.F, a, S, { water, now: now(), man, age: ageS(water) }).slice(0, 7) };
+  return dcache.v;
 }
 
-// ---------- состояние ----------
-let D = null, F = null, Wt = null, mode = 'off', fetchedAt = 0, checkedAt = 0, loading = false, selH = 0, selHW = 0, confirmReset = false;
-const VIEWS = ['now', 'map', 'forecast', 'water', 'reports', 'settings'];
-const cur = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'now'; };
-const acSel = () => S.aircraft[S.sel] || S.aircraft[0];
+// ---------- экран «Полёт» ----------
+const emptyHtml = () => `<div class="empty">${icon('wifi-slash')}<b>Прогноз не загрузился</b><p class="note">Проверьте интернет и повторите. После первой загрузки прогноз сохранится в телефоне и будет открываться без связи.</p><button class="btn main" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
+const skel = '<div class="sk" style="height:104px"></div><div class="sk" style="height:120px"></div><div class="sk" style="height:128px"></div><div class="sk" style="height:200px"></div>';
 
-function toast(msg) {
-  const t = $('#toast'); t.innerHTML = `${icon('check-circle')}${esc(msg)}`; t.hidden = false;
-  clearTimeout(toast.tm); toast.tm = setTimeout(() => { t.hidden = true; }, 2600);
-}
-function setStatus() {
-  const live = $('#live'), upd = $('#upd');
-  live.className = 'live' + (mode === 'live' ? '' : mode === 'cached' ? ' cached' : ' off');
-  if (loading && !F) { upd.textContent = 'Загрузка'; return; }
-  if (mode === 'off') { upd.textContent = 'Нет связи'; return; }
-  const sec = Math.max(0, Math.round((Date.now() - (mode === 'live' ? checkedAt : fetchedAt)) / 1000));
-  const ago = sec < 5 ? 'только что' : sec < 60 ? `${sec} с назад` : sec < 3600 ? `${Math.round(sec / 60)} мин назад` : `${Math.round(sec / 3600)} ч назад`;
-  upd.textContent = mode === 'live' ? `Обновлено ${ago}` : `Резервная копия, ${ago}`;
-}
-const emptyState = () => `<div class="card empty">${icon('wifi-slash')}<b>Нет данных прогноза</b><span class="note">Проверьте интернет. Последние данные покажутся здесь после первой загрузки.</span><button class="btn solid" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
-const acSelect = id => `<div class="picker"><label for="${id}">Аппарат</label><select id="${id}" data-acsel>${S.aircraft.map((a, i) => `<option value="${i}" ${i === S.sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>`;
-const winCards = (wins, one) => `<div class="wins"${one ? ' style="grid-template-columns:minmax(0,1fr)"' : ''}>${wins.map(d => `<div class="win ${d.runs.length ? 'ok' : 'no'}"><span>${esc(dayLong(d.t))}</span><b>${d.runs.length ? d.runs.map(runTxt).join(', ') : 'Окон нет'}</b></div>`).join('')}</div>`;
-
-// ---------- экраны ----------
-function viewNow() {
-  if (!F) return loading ? null : emptyState();
-  const sun = F.daily, n = nowOf(F), hs = hours(F), dark = isDark(n.t, sun), ac = acSel();
-  const v = verdict(n, ac, { dark }), e = bestEnd(n.dir, n.spd), ci = carb(n.T, n.rh);
-  const next = windows(hs, ac, sun).flatMap(d => d.runs.map(r => ({ ...r, day: dayLong(d.t) }))).find(r => r.b + 3600 > Date.now() / 1000);
-  const sub = v.lvl === 0 ? (next ? `Окно до ${hh(next.b + 3600)}:00` : 'В пределах ограничений') : (next ? `Ближайшее окно: ${next.day.toLowerCase()}, ${runTxt(next)}` : 'Лётных окон в ближайшие 48 часов нет');
-  const si = sun.sunrise.findIndex(x => dayKey(x) === dayKey(n.t));
-  const h0 = hs[0] || {};
-  const tiles = [
-    ['thermometer-simple', 'Температура', `${r1(n.T)}°, роса ${r1(n.Td)}°`],
-    ['snowflake', 'Обледенение карбюратора', ['низкий риск', 'средний риск', 'высокий риск'][ci], ['', 'mid', 'hot'][ci]],
-    ['cloud', 'Нижняя облачность', n.base != null ? `около ${r0(n.base / 10) * 10} м` : `${r0(n.low)}%, высоко`],
-    ['eye', 'Видимость, модель', n.vis != null ? (n.vis >= 10000 ? '10 км и более' : `${r1(n.vis / 1000)} км`) : 'нет данных'],
-    ['gauge', 'Давление (QNH)', `${r0(n.p)} гПа`],
-    ['wind', 'Ветер на 80 м', h0.s80 != null ? `${r0(h0.d80)}°, ${r1(h0.s80)} м/с` : 'нет данных'],
-    ['sun-horizon', 'Восход и закат', si >= 0 ? `${hhmm(sun.sunrise[si])} и ${hhmm(sun.sunset[si])}` : 'нет данных'],
-    [WMO_ICON(n.code), 'Погода', WMO(n.code)],
-  ];
-  return `
-  ${mode === 'cached' ? `<div class="banner">${icon('cell-signal-slash')}<span>Живой прогноз недоступен. Показана резервная копия с сервера.</span></div>` : ''}
-  <div class="cols">
-    <div style="display:grid;gap:14px;align-content:start">
-      ${acSelect('ac-now')}
-      <div class="verdict v${v.lvl}" role="status">${icon(VICON[v.lvl])}<b>${LBL[v.lvl]}</b><span>${esc(v.lvl === 0 ? sub : v.why.join(', ') + '. ' + sub)}</span></div>
-      <section class="card"><h2>${icon('compass')}Ветер на поле, ${hhmm(n.t)}</h2>
-        <div class="wind">${diagram(n)}
-          <div>
-            <div class="speed">${r1(n.spd)} <small>м/с</small></div>
-            <div class="dir">${r0(n.dir)}° ${compass(n.dir)}, порывы ${r1(n.gust)} м/с</div>
-            <dl class="kv">
-              <div><dt>Старт</dt><dd>ВПП ${e.num}<small>${esc(e.rw.name)}, МК ${pad3(norm(e.hdg - S.decl))}°</small></dd></div>
-              <div><dt>${e.head >= 0 ? 'Встречный' : 'Попутный'}</dt><dd>${r1(Math.abs(e.head))}<small>боковой ${r1(Math.abs(e.cross))}${Math.abs(e.cross) < 0.5 ? '' : e.cross > 0 ? ' справа' : ' слева'}</small></dd></div>
-            </dl>
-          </div>
-        </div>
-      </section>
+function vFlight() {
+  if (!X.F) return loading ? null : emptyHtml();
+  const amph = !!ac().water;
+  return `<h1 class="sr">Полёт</h1><div class="ctl${amph ? '' : ' solo'}">
+      <div><label class="sr" for="sel">Аппарат</label><select id="sel">${S.aircraft.map((x, i) => `<option value="${i}" ${i === S.sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+      ${amph ? `<div class="seg" role="group" aria-label="Откуда летим"><button type="button" data-mode="field" aria-pressed="${!isWater()}">Поле</button><button type="button" data-mode="water" aria-pressed="${isWater()}">Вода</button></div>` : ''}
+      <div><label class="sr" for="dur">Длительность полёта</label><select id="dur">${[1, 2, 3, 4].map(h => `<option value="${h}" ${h === S.dur ? 'selected' : ''}>Полёт ${h} ч</option>`).join('')}</select></div>
     </div>
-    <div style="display:grid;gap:14px;align-content:start">
-      <section class="card"><h2>${icon('cloud')}Условия</h2><div class="tiles">${tiles.map(([i, k, val, c]) => `<div class="tile ${c || ''}">${icon(i)}<span>${k}</span><b>${esc(val)}</b></div>`).join('')}</div></section>
-      <section class="card"><h2>${icon('airplane-tilt')}Парк сейчас</h2>${dark ? '<p class="note" style="margin:-4px 0 12px">Сейчас темно. Оценка ниже только по ветру и погоде.</p>' : ''}<div class="fleet">${S.aircraft.map(a => { const x = verdict(n, a); return `<div class="ac"><b>${esc(a.name)}</b>${pill(x)}<small>${esc(x.why[0])}</small></div>`; }).join('')}</div></section>
-    </div>
-  </div>
-  <p class="foot">Прогноз модели Open-Meteo, сводки aviationweather.gov. Лимиты аппаратов задаются в настройках по РЛЭ. Решение о вылете принимает командир ВС.</p>`;
+    <div class="duo"><div id="p-vd"></div><div id="p-ln"></div></div>
+    <div class="tri"><section class="sec" id="p-wd" aria-label="Ветер"></section><section class="sec" id="p-lm" aria-label="Запас до лимитов"></section><section class="sec" id="p-up" aria-label="Ветер по высотам и условия"></section></div>
+    <p class="note foot">Прогноз модели Open-Meteo, а не замер на поле. Решение о вылете принимает командир.</p>`;
 }
-
-function hourDetail(h, ac, sun, water) {
-  const v = verdict(h, ac, { dark: isDark(h.t, sun), water });
-  const e = bestEnd(h.dir, h.spd);
-  const cells = [
-    ['Время', `${dayLong(h.t)}, ${hhmm(h.t)}`],
-    ['Ветер', `${r0(h.dir)}°, ${r1(h.spd)} м/с`],
-    ['Порывы', `${r1(h.gust)} м/с`],
-    water ? ['На 80 м', `${r1(h.s80)} м/с`] : ['Боковой', `${r1(Math.abs(e.cross))} м/с, ВПП ${e.num}`],
-    ['Облачность', h.base != null ? `около ${r0(h.base / 10) * 10} м` : `${r0(h.low)}% низкой`],
-    ['Осадки', h.pp ? `${h.pp}%, ${r1(h.prec)} мм` : 'нет'],
-    ['Температура', `${r1(h.T)}°, роса ${r1(h.Td)}°`],
-    ['Оценка', LBL[v.lvl]],
-  ];
-  return `<dl class="detail kv">${cells.map(([k, val]) => `<div><dt>${k}</dt><dd style="font-size:16px">${esc(val)}</dd></div>`).join('')}</dl><p class="note">${esc(v.why.join(', '))}</p>`;
+// Время идёт: выбранный час мог наступить, а «завтра» стать «сегодня»
+let today = '';
+function syncDay(ds = allDays()) {
+  if (start != null && start <= now()) start = null;
+  day = start == null ? 0 : ds.findIndex(d => d.k === C.dayKey(start));
+  if (day < 0) { day = 0; start = null; }
+  today = C.dayKey(now());
 }
-function stripHtml(hs, ac, sun, water, sel, attr) {
-  let last = '';
-  return hs.map((h, i) => {
-    const v = verdict(h, ac, { dark: isDark(h.t, sun), water }), dk = dayKey(h.t), nd = dk !== last; last = dk;
-    return `<button class="hr" type="button" ${attr}="${i}" aria-pressed="${i === sel}" aria-label="${hh(h.t)} часов: ${LBL[v.lvl]}, ветер ${r0(h.spd)}, порывы ${r0(h.gust)} метров в секунду">
-      <span class="t">${hh(h.t)}</span><span class="d">${nd ? dayShort(h.t) : ''}</span><span class="bar b${v.lvl}"></span>
-      ${icon('arrow-up', ` style="transform:rotate(${h.dir + 180}deg)"`)}<span class="s">${r0(h.spd)}<span class="g">/${r0(h.gust)}</span></span></button>`;
-  }).join('');
+function aFlight() {
+  if (!X.F || !$('#p-vd')) return;
+  const ds = allDays();
+  syncDay(ds);
+  lenta(ds); parts();
 }
-
-function viewForecast() {
-  if (!F) return loading ? null : emptyState();
-  const sun = F.daily, hs = hours(F), ac = acSel();
-  return `
-  <div class="chips" role="group" aria-label="Аппарат">${S.aircraft.map((a, i) => `<button class="chip" type="button" data-chip="${i}" aria-pressed="${i === S.sel}">${esc(a.name)}</button>`).join('')}</div>
-  <section class="card"><h2>${icon('clock')}Лётные окна</h2>${winCards(windows(hs, ac, sun))}</section>
-  <section class="card"><h2>${icon('chart-line-up')}Боковой ветер, 48 часов</h2>
-    <div class="fig" id="fig-f" role="img" aria-label="График боковой составляющей и порывов на 48 часов относительно лимита ${esc(ac.name)}"><svg></svg></div>
-    <div class="legend"><span><i style="background:var(--accent)"></i>боковой, м/с</span><span><i style="background:var(--mute)"></i>порывы</span><span><i style="background:var(--stop)"></i>лимит ${esc(ac.cross)} м/с</span><span><i style="background:var(--night-ink)"></i>ночь</span></div>
-  </section>
-  <section class="card"><h2>${icon('wind')}По часам</h2>
-    <div class="strip" id="strip-f">${stripHtml(hs, ac, sun, false, selH, 'data-h')}</div>
-    <div id="det-f">${hs[selH] ? hourDetail(hs[selH], ac, sun, false) : ''}</div>
-  </section>`;
+function factLine(v, live) {
+  const m = metar('ULOO'); if (!m) return '';
+  const worse = live && now() - m.t < 5400 && m.lvl > (v.wx ?? 0);
+  const bits = [m.spd == null ? 'ветра нет в сводке' : `ветер ${C.windTxt(m)}`, m.ceil != null ? `облачность ${C.round10(m.ceil)} м` : m.vis != null ? `видимость ${C.visTxt(m.vis)}` : ''];
+  return `<a class="fact bleed${worse ? ' worse' : ''}" href="#reports">${icon(worse ? 'warning-f' : 'broadcast')}<span>${worse ? 'Псков сообщает хуже прогноза' : 'Факт в Пскове'}, ${hhmm(m.t)}: ${esc(bits.filter(Boolean).join(', '))}</span>${icon('caret-right')}</a>`;
 }
-function afterForecast() {
-  if (!F) return;
-  const sun = F.daily, hs = hours(F), ac = acSel();
-  const lv = hs.map(h => verdict(h, ac, { dark: isDark(h.t, sun) }).lvl);
-  chart($('#fig-f'), hs, [
-    { val: h => h.gust, color: 'var(--mute)', width: 1.5, dash: '2 3' },
-    { val: h => Math.abs(bestEnd(h.dir, h.spd).cross), color: 'var(--accent)', width: 2.5, area: true },
-  ], ac.cross, lv, sun, selH, pickHour);
-}
-function pickHour(i) {
-  selH = i; const hs = hours(F);
-  $$('#strip-f .hr').forEach((b, k) => b.setAttribute('aria-pressed', k === i));
-  $('#det-f').innerHTML = hourDetail(hs[i], acSel(), F.daily, false);
-  afterForecast();
-}
-
-function viewWater() {
-  const amph = S.aircraft.find(a => a.water);
-  if (!amph) return `<div class="card empty">${icon('waves')}<b>Нет амфибии в списке</b><span class="note">Укажите лимит «Вода» у нужного аппарата в настройках, и здесь появится прогноз для посадки на воду.</span><a class="btn" href="#settings">${icon('gear-six')}Открыть настройки</a></div>`;
-  if (!Wt || !F) return loading ? null : emptyState();
-  const sun = F.daily, n = nowOf(Wt), hs = hours(Wt, 24), v = verdict(n, amph, { water: true, dark: isDark(n.t, sun) });
-  return `
-  <div class="verdict v${v.lvl}" role="status">${icon(VICON[v.lvl])}<b>${esc(amph.name)}: ${LBL[v.lvl].toLowerCase()}</b><span>${esc(v.why.join(', '))}</span></div>
-  <div class="cols">
-    <section class="card"><h2>${icon('waves')}Акватория у Талабских островов</h2>
-      <div class="speed">${r1(n.spd)} <small>м/с</small></div>
-      <div class="dir">${r0(n.dir)}° ${compass(n.dir)}, порывы ${r1(n.gust)} м/с</div>
-      <dl class="kv"><div><dt>Лимит на воде</dt><dd>${esc(amph.water)}<small>м/с с порывами</small></dd></div><div><dt>Погода</dt><dd style="font-size:17px">${esc(WMO(n.code))}<small>${r1(n.T)}°</small></dd></div></dl>
-    </section>
-    <section class="card"><h2>${icon('clock')}Окна на воде</h2>${winCards(windows(hours(Wt), amph, sun, true), true)}</section>
-  </div>
-  <section class="card"><h2>${icon('chart-line-up')}Ветер над водой, 24 часа</h2>
-    <div class="fig" id="fig-w" role="img" aria-label="График ветра и порывов над водой на 24 часа"><svg></svg></div>
-    <div class="legend"><span><i style="background:var(--accent)"></i>ветер, м/с</span><span><i style="background:var(--mute)"></i>порывы</span><span><i style="background:var(--stop)"></i>лимит ${esc(amph.water)} м/с</span></div>
-    <div class="strip" id="strip-w" style="margin-top:10px">${stripHtml(hs, amph, sun, true, selHW, 'data-hw')}</div>
-    <div id="det-w">${hs[selHW] ? hourDetail(hs[selHW], amph, sun, true) : ''}</div>
-  </section>
-  <p class="foot">Точка прогноза 58,03° с. ш., 28,10° в. д. Волнение модель не считает, его оценивают на месте.</p>`;
-}
-function afterWater() {
-  const amph = S.aircraft.find(a => a.water); if (!amph || !Wt || !F) return;
-  const sun = F.daily, hs = hours(Wt, 24);
-  const lv = hs.map(h => verdict(h, amph, { water: true, dark: isDark(h.t, sun) }).lvl);
-  chart($('#fig-w'), hs, [
-    { val: h => h.gust, color: 'var(--mute)', width: 1.5, dash: '2 3' },
-    { val: h => h.spd, color: 'var(--accent)', width: 2.5, area: true },
-  ], amph.water, lv, sun, selHW, pickWater);
-}
-function pickWater(i) {
-  selHW = i; const amph = S.aircraft.find(a => a.water), hs = hours(Wt, 24);
-  $$('#strip-w .hr').forEach((b, k) => b.setAttribute('aria-pressed', k === i));
-  $('#det-w').innerHTML = hourDetail(hs[i], amph, F.daily, true);
-  afterWater();
-}
-
-function viewReports() {
-  if (!D) return loading ? null : `<div class="card empty">${icon('broadcast')}<b>Сводки не загружены</b><span class="note">METAR и TAF обновляются на сервере каждые 30 минут.</span><button class="btn solid" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
-  const when = D.updated ? new Date(D.updated).toLocaleString('ru-RU', { ...TZ, day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
-  return `<section class="card"><h2>${icon('broadcast')}METAR и TAF</h2>${station('ULOO', true)}${station('ULLI', false)}
-    <p class="note">Псков в 40 км от Серёдки, Пулково в 190 км. Сводки собраны ${esc(when)}, обновляются каждые 30 минут.</p></section>`;
-}
-
-function viewSettings() {
-  const num = (f, v, step, lbl, id) => `<div class="f"><label for="${id}">${lbl}</label><input id="${id}" data-f="${f}" type="number" inputmode="decimal" step="${step}" value="${esc(v ?? '')}"></div>`;
-  const rw = S.runways.map((r, i) => `<div class="frow rw" data-rw="${i}">
-      <div class="f name"><label for="rwn${i}">Название</label><input id="rwn${i}" data-f="name" value="${esc(r.name)}" autocomplete="off"></div>
-      ${num('hdg', r.hdg, 1, 'Курс истинный, °', `rwh${i}`)}
-      <div class="f"><label>Обозначение</label><output>${rwyName(r.hdg)}</output></div>
-      <button class="del" type="button" data-delrw="${i}" aria-label="Удалить полосу ${esc(r.name)}" ${S.runways.length < 2 ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''}>${icon('trash')}</button></div>`).join('');
-  const ac = S.aircraft.map((a, i) => `<div class="frow" data-ac="${i}">
-      <div class="f name"><label for="acn${i}">Аппарат</label><input id="acn${i}" data-f="name" value="${esc(a.name)}" autocomplete="off"></div>
-      ${num('cross', a.cross, 0.5, 'Боковой', `acc${i}`)}${num('wind', a.wind, 0.5, 'Ветер', `acw${i}`)}${num('water', a.water, 0.5, 'Вода', `acv${i}`)}
-      <button class="del" type="button" data-delac="${i}" aria-label="Удалить ${esc(a.name)}" ${S.aircraft.length < 2 ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''}>${icon('trash')}</button></div>`).join('');
-  return `
-  <section class="card"><fieldset><legend>Полосы</legend>${rw}
-    <div class="row-btns"><button class="btn" type="button" id="addrw">${icon('plus')}Добавить полосу</button></div>
-    <p class="note">Курс берётся по карте, он истинный. Номер полосы считается с магнитным склонением.</p></fieldset></section>
-  <section class="card"><fieldset><legend>Аппараты и лимиты, м/с</legend>${ac}
-    <div class="row-btns"><button class="btn" type="button" id="addac">${icon('plus')}Добавить аппарат</button></div>
-    <p class="note">Значения по умолчанию условные, замените их цифрами из РЛЭ. «Боковой» это допустимая боковая составляющая, «Ветер» это максимум с учётом порывов, «Вода» заполняется только у амфибий.</p></fieldset></section>
-  <section class="card"><fieldset><legend>Прочее</legend>
-    <div class="f" style="max-width:220px"><label for="decl">Магнитное склонение, ° В</label><input id="decl" type="number" inputmode="decimal" step="0.1" value="${esc(S.decl)}"></div>
-    <div class="row-btns">${confirmReset
-      ? `<button class="btn danger" type="button" id="reset-yes">${icon('trash')}Да, сбросить всё</button><button class="btn" type="button" id="reset-no">Отмена</button>`
-      : `<button class="btn danger" type="button" id="reset">Сбросить к исходным</button>`}</div>
-    <p class="note">Настройки хранятся на этом телефоне.</p></fieldset></section>`;
-}
-
-// ---------- карта 20×20 км ----------
-const BOX = { N: 58.17793, S: 57.99807, W: 28.00006, E: 28.33994 };
-const GN = 5, WV = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m';
-const gridPts = [];
-for (let i = 0; i < GN; i++) for (let j = 0; j < GN; j++)
-  gridPts.push([+(BOX.S + (BOX.N - BOX.S) * i / (GN - 1)).toFixed(4), +(BOX.W + (BOX.E - BOX.W) * j / (GN - 1)).toFixed(4)]);
-const gridUrl = () => `https://api.open-meteo.com/v1/forecast?latitude=${gridPts.map(p => p[0])}&longitude=${gridPts.map(p => p[1])}&current=${WV}&hourly=${WV}&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
-const packGrid = arr => ({
-  time: arr[0].hourly.time,
-  s: arr.map(a => a.hourly.wind_speed_10m), d: arr.map(a => a.hourly.wind_direction_10m), g: arr.map(a => a.hourly.wind_gusts_10m),
-  cur: { t: arr[0].current.time, s: arr.map(a => a.current.wind_speed_10m), d: arr.map(a => a.current.wind_direction_10m), g: arr.map(a => a.current.wind_gusts_10m) },
-});
-const mercY = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
-const toXY = (lat, lon) => [(lon - BOX.W) / (BOX.E - BOX.W), (mercY(BOX.N) - mercY(lat)) / (mercY(BOX.N) - mercY(BOX.S))];
-const toLL = (x, y) => { const m = mercY(BOX.N) - y * (mercY(BOX.N) - mercY(BOX.S)); return [(2 * Math.atan(Math.exp(m)) - Math.PI / 2) * 180 / Math.PI, BOX.W + x * (BOX.E - BOX.W)]; };
-const kmBetween = (a, b) => { const dy = (b[0] - a[0]) * 111.2, dx = (b[1] - a[1]) * 111.32 * Math.cos(a[0] * Math.PI / 180); return { km: Math.hypot(dx, dy), brg: norm(Math.atan2(dx, dy) * 180 / Math.PI) }; };
-const MAPC = ['#7cf2a0', '#ffd24a', '#ff5a4e'];
-let G = null, gAt = 0;
-const MS = { k: 0, pt: null, play: null, fs: false };
-const MAX_K = 47;
-const gh0 = () => { const from = Date.now() / 1000 - 3600; const i = G.time.findIndex(t => t >= from); return i < 0 ? 0 : i; };
-const kTime = k => k === 0 ? G.cur.t : G.time[Math.min(gh0() + k, G.time.length - 1)];
-function field(k) {
-  const src = k === 0 ? G.cur : null, hi = gh0() + k;
-  const u = [], v = [], g = [];
-  for (let p = 0; p < GN * GN; p++) {
-    const s = src ? src.s[p] : G.s[p][hi], d = (src ? src.d[p] : G.d[p][hi]) * Math.PI / 180;
-    u.push(-s * Math.sin(d)); v.push(-s * Math.cos(d)); g.push(src ? src.g[p] : G.g[p][hi]);
+function parts() {
+  const water = isWater(), r = assess(ac(), { start }), { w, v } = r, live = start == null, n = now(), ds = allDays();
+  // итог
+  const s = `${C.dayName(r.at ?? start ?? n, n)}, ${hhmm(r.at ?? start ?? n)}`;
+  if ($('#when')) { $('#when').textContent = s; $('#hr').setAttribute('aria-valuetext', `${s}: ${LBL[v.lvl]}`); }
+  const at = r.at ?? n, runs = ds.flatMap(d => d.runs), cur = runs.find(x => x.a <= at + 60 && at < x.b), nx = runs.find(x => x.a > at);
+  const line = v.lvl === 0 && cur ? `<div class="nx">${icon('clock')}<span>Условия держатся до ${hhmm(cur.b)}</span></div>`
+    : nx ? `<button type="button" data-go="${nx.a}">${icon('clock')}<span>${live ? 'Ближайшее' : 'Следующее'} окно: ${low1(C.dayName(nx.a, n))}, ${C.runTxt(nx)}</span>${icon('caret-right')}</button>`
+    : `<div class="nx">${icon('clock')}<span>${live ? `За ${ds.length} дней` : 'Дальше'} нет окна на ${S.dur} ч</span></div>`;
+  const why = v.lvl === 0 ? `всё в пределах лимитов, посадка в ${hhmm(r.end)}` : v.why.slice(0, 3).join('; ');
+  $('#p-vd').innerHTML = `<div class="vd bleed l${v.lvl}"><b>${icon(VI[v.lvl])}${LBL[v.lvl]}</b><p>${esc(up1(why))}</p>${line}</div>${factLine(v, live)}`;
+  if (!w || !ok(w.spd) || !ok(w.dir) || !ok(w.gust)) {
+    $('#p-wd').innerHTML = '<h2>Ветер</h2><p class="note">На это время данных нет. Обновите прогноз при связи.</p>'; $('#p-lm').innerHTML = $('#p-up').innerHTML = ''; return;
   }
-  return { u, v, g };
-}
-function sample(f, x, y) {
-  const cx = Math.min(Math.max(x, 0), 1) * (GN - 1), cy = (1 - Math.min(Math.max(y, 0), 1)) * (GN - 1);
-  const j = Math.min(Math.floor(cx), GN - 2), i = Math.min(Math.floor(cy), GN - 2), tx = cx - j, ty = cy - i;
-  const at = (a, ii, jj) => a[ii * GN + jj];
-  const bl = a => (at(a, i, j) * (1 - tx) + at(a, i, j + 1) * tx) * (1 - ty) + (at(a, i + 1, j) * (1 - tx) + at(a, i + 1, j + 1) * tx) * ty;
-  const u = bl(f.u), v = bl(f.v);
-  return { u, v, g: bl(f.g), s: Math.hypot(u, v), dir: norm(Math.atan2(-u, -v) * 180 / Math.PI) };
-}
-const lvlOf = (g, lim) => g > lim ? 2 : g > lim * 0.8 ? 1 : 0;
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
-
-let anim = null;
-function stopMap() { if (anim) { cancelAnimationFrame(anim.raf); anim.ro.disconnect(); anim = null; } }
-function startMap() {
-  stopMap();
-  const box = $('#map'); if (!box || !G) return;
-  const cv = box.querySelector('canvas'), ctx = cv.getContext('2d');
-  const a = anim = { f: field(MS.k), raf: 0, parts: [], W: 0, H: 0 };
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const spawn = p => { p.x = Math.random(); p.y = Math.random(); p.age = 0; p.life = 90 + Math.random() * 110 | 0; return p; };
-  const statik = () => {
-    ctx.clearRect(0, 0, a.W, a.H);
-    const n = 8, lim = acSel().wind;
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      const x = (j + .5) / n, y = (i + .5) / n, s = sample(a.f, x, y), L = 10 + Math.min(s.s, 15) * 1.6;
-      ctx.save(); ctx.translate(x * a.W, y * a.H); ctx.rotate((s.dir + 180) * Math.PI / 180);
-      ctx.strokeStyle = ctx.fillStyle = MAPC[lvlOf(s.g, lim)]; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(0, L / 2); ctx.lineTo(0, -L / 2); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(-4, -L / 2 + 5); ctx.lineTo(0, -L / 2); ctx.lineTo(4, -L / 2 + 5); ctx.stroke(); ctx.restore();
-    }
-  };
-  const size = () => {
-    a.W = box.clientWidth; a.H = box.clientHeight; cv.width = a.W * dpr; cv.height = a.H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    a.parts = Array.from({ length: Math.min(650, Math.round(a.W * a.H / 750)) }, () => { const p = spawn({}); p.age = Math.random() * p.life | 0; return p; });
-    if (RM.matches) statik();
-  };
-  a.ro = new ResizeObserver(size); a.ro.observe(box); size();
-  a.redraw = () => { if (RM.matches) statik(); };
-  if (RM.matches) return;
-  const K = 0.00026, buckets = [[], [], []];
-  const tick = () => {
-    if (!box.isConnected) return stopMap();
-    const lim = acSel().wind;
-    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.045)'; ctx.fillRect(0, 0, a.W, a.H);
-    ctx.globalCompositeOperation = 'source-over';
-    buckets[0].length = buckets[1].length = buckets[2].length = 0;
-    for (const p of a.parts) {
-      const s = sample(a.f, p.x, p.y), nx = p.x + s.u * K, ny = p.y - s.v * K;
-      buckets[lvlOf(s.g, lim)].push(p.x * a.W, p.y * a.H, nx * a.W, ny * a.H);
-      p.x = nx; p.y = ny;
-      if (++p.age > p.life || nx < 0 || nx > 1 || ny < 0 || ny > 1) spawn(p);
-    }
-    ctx.lineWidth = 1.4; ctx.lineCap = 'round'; ctx.globalAlpha = .8;
-    buckets.forEach((b, i) => { if (!b.length) return; ctx.strokeStyle = MAPC[i]; ctx.beginPath(); for (let q = 0; q < b.length; q += 4) { ctx.moveTo(b[q], b[q + 1]); ctx.lineTo(b[q + 2], b[q + 3]); } ctx.stroke(); });
-    a.raf = requestAnimationFrame(tick);
-  };
-  a.raf = requestAnimationFrame(tick);
+  // ветер
+  const e = water ? null : C.bestEnd(S, w.dir, w.spd), mk = (water ? w.dir : e.hdg) - S.decl;
+  $('#p-wd').innerHTML = `<h2 class="sr">Ветер</h2><div class="wd">${scheme(w, e)}
+      <div><div class="sp">${r1(w.spd)} <small>м/с</small></div>
+        <ul><li>порывы до <b>${r1(w.gust)}</b></li><li>дует с <b>${pad3(w.dir)}° ${compass(w.dir)}</b></li>
+        ${water ? `<li>против ветра МК <b>${pad3(mk)}°</b></li>` : `<li><b>ВПП ${e.num}</b>, МК ${pad3(mk)}°</li><li>встречный <b>${r1(Math.abs(e.head))}</b></li>`}
+        ${w.man ? `<li class="man">ваш замер ${hhmm(w.man)}</li>` : ''}</ul></div></div>
+    ${water ? '' : xscale(e, w, ac())}
+    ${live && !water ? `<button class="lnk" type="button" id="own">${icon('pencil-simple')}${w.man ? 'Изменить или убрать замер' : 'Ввести свой замер ветра'}</button>` : ''}`;
+  // лимиты
+  $('#p-lm').innerHTML = `<h2>Запас до лимитов</h2><ul class="lm">${v.checks.filter(c => c.k !== 'cross').map(c => `<li class="l${c.lvl}"><span>${c.name}</span><b>${esc(c.text)}</b><div class="tr"><i style="transform:scaleX(${c.ratio == null ? 0 : Math.min(1, Math.max(0.02, c.ratio)).toFixed(3)})"></i></div><small>${esc(c.lim)}</small></li>`).join('')}</ul>${S.checked ? '' : `<a class="lnk" href="#fleet">${icon('pencil-simple')}Лимиты условные, сверьте с РЛЭ</a>`}`;
+  // высоты и условия
+  const rows = [...(w.up || []).map(x => [r0(x[0] / 10) * 10, x[1], x[2]]).reverse(), [10, w.spd, w.dir]];
+  const ci = C.carb(w.T, w.rh), pq = ok(w.sp) && ok(w.T) ? C.pAt(w.sp, w.T, src().elevation ?? S.elev, S.elev) : null, da = C.densityAlt(pq, w.T), L = r.L, g = water || !live ? null : C.ground(X.F, n);
+  const deg = t => ok(t) ? `${r1(t)}°` : 'нет данных';
+  const kv = [
+    ['Погода', C.WMO(w.code)],
+    ['Температура', deg(w.T), `точка росы ${deg(w.Td)}`],
+    ['Обледенение карбюратора', ci == null ? 'нет данных' : ['риск низкий', 'риск средний', 'риск высокий'][ci], '', ci || 0],
+    ['Давление по модели', ok(w.p) ? `QNH ${r0(w.p)} гПа` : 'нет данных', water || pq == null ? '' : `QFE ${r0(C.mmHg(pq))} мм на высоте ${r0(S.elev)} м`],
+    water || da == null ? null : ['Плотностная высота', `${C.round10(da)} м`],
+    L ? ['Восход и закат', `${hhmm(L.rise)} и ${hhmm(L.set)}`, live && n < L.set && n > L.rise ? `до заката ${C.dur(L.set - n)}` : ''] : null,
+    ok(w.pp) ? ['Вероятность осадков', `${w.pp}%`] : null,
+    g ? ['Грунт', g.snow >= 0.01 ? `снег ${r0(g.snow * 100)} см` : g.sum >= 5 ? 'сырой' : g.sum >= 1 ? 'влажный' : 'сухой', `осадки за 48 ч ${r1(g.sum)} мм${ok(g.soil) ? `, почва ${r1(g.soil)}°` : ''}`] : null,
+  ].filter(Boolean);
+  $('#p-up').innerHTML = `<h2>Ветер по высотам</h2><table><thead class="sr"><tr><th>Высота</th><th>Куда дует</th><th>Откуда</th><th>Скорость</th></tr></thead><tbody>${rows.map(([h, s, d]) => `<tr><th scope="row">${h} м</th><td><span class="dir" style="transform:rotate(${r0(d) + 180}deg)">${icon('arrow-up')}</span></td><td>${pad3(d)}° ${compass(d)}</td><td>${r1(s)} м/с</td></tr>`).join('')}</tbody></table>
+    <h2 class="gap">Воздух и земля</h2><dl class="kv">${kv.map(([k, b, s, l]) => `<div class="l${l || 0}"><dt>${k}</dt><dd>${esc(b)}${s ? `<small>${esc(s)}</small>` : ''}</dd></div>`).join('')}</dl>`;
 }
 
-const pctPos = (lat, lon) => { const [x, y] = toXY(lat, lon); return `left:${(x * 100).toFixed(2)}%;top:${(y * 100).toFixed(2)}%`; };
-function mapReadout() {
-  const ac = acSel(), f = anim?.f || field(MS.k);
-  const pt = MS.pt || toXY(FIELD.lat, FIELD.lon), s = sample(f, pt[0], pt[1]), lv = lvlOf(s.g, ac.wind);
-  let title = 'Серёдка, ULOR';
-  if (MS.pt) { const ll = toLL(pt[0], pt[1]), r = kmBetween([FIELD.lat, FIELD.lon], ll); title = r.km < 0.6 ? 'У аэродрома' : `${r1(r.km)} км на ${compass(r.brg)} от аэродрома`; }
-  const st = [['check-circle', 'Ниже лимита'], ['warning', 'Близко к лимиту'], ['x-circle', 'Выше лимита']][lv];
-  return `<div class="ro-h"><span>${esc(title)}</span>${MS.pt ? `<button class="linkbtn" type="button" id="map-reset">${icon('crosshair')}К аэродрому</button>` : ''}</div>
-    <div class="ro-row"><span class="ro-arrow" style="transform:rotate(${s.dir + 180}deg)">${icon('arrow-up')}</span>
-      <div class="ro-txt"><b>${r1(s.s)} <small>м/с</small></b><span>${r0(s.dir)}° ${compass(s.dir)}, порывы ${r1(s.g)} м/с</span></div>
-      <span class="pill v${lv}">${icon(st[0])}${st[1]}</span></div>`;
+// Схема: курс взлёта всегда вверх, ветер показан относительно лётчика
+function scheme(w, e) {
+  const H = e ? e.hdg : w.dir, P = (d, r) => { const a = (d - H) * Math.PI / 180; return [100 + r * Math.sin(a), 100 - r * Math.cos(a)]; };
+  const ticks = Array.from({ length: 36 }, (_, i) => i % 9 ? `<path d="M100 5v${i % 3 ? 5 : 9}" transform="rotate(${i * 10 - H} 100 100)"/>` : '').join('');
+  const card = [['С', 0], ['В', 90], ['Ю', 180], ['З', 270]].map(([t, d]) => { const [x, y] = P(d, 88); return `<text x="${x.toFixed(1)}" y="${(y + 5).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="${d ? 500 : 800}" fill="var(--${d ? 'mute' : 'ink'})">${t}</text>`; }).join('');
+  const other = e ? S.runways.filter(r => r !== e.rw).map(r => `<rect x="91" y="42" width="18" height="116" rx="2" fill="var(--c3)" transform="rotate(${r.hdg - H} 100 100)"/>`).join('') : '';
+  const num = (t, rot) => `<text x="100" y="147" text-anchor="middle" font-size="15" font-weight="800" fill="#fff"${rot ? ' transform="rotate(180 100 100)"' : ''}>${t}</text>`;
+  const strip = e ? `${other}<rect x="83" y="34" width="34" height="132" rx="2" fill="var(--asph)"/><path d="M100 72v58" stroke="#fff" stroke-width="2.5" stroke-dasharray="10 8"/>
+      <path d="M88 162v-9M93 162v-9M98 162v-9M102 162v-9M107 162v-9M112 162v-9M88 38v9M93 38v9M98 38v9M102 38v9M107 38v9M112 38v9" stroke="#fff" stroke-width="2"/>${num(e.num)}${num(C.magNum(e.hdg + 180, S.decl), true)}`
+    : '<path d="M62 116c13-9 25 9 38 0s25 9 38 0M62 134c13-9 25 9 38 0s25 9 38 0" fill="none" stroke="var(--brand)" stroke-width="4" stroke-linecap="round"/>';
+  const ar = w.spd < 0.3 ? '' : `<g transform="rotate(${w.dir - H} 100 100)"><path d="M100 20v30" stroke="var(--bg)" stroke-width="14" stroke-linecap="round"/><path d="M82 46l18 26 18-26z" fill="var(--wind)" stroke="var(--bg)" stroke-width="3"/><path d="M100 20v30" stroke="var(--wind)" stroke-width="8" stroke-linecap="round"/></g>`;
+  return `<svg class="sch" viewBox="0 0 200 200" role="img" aria-label="${e ? `Взлёт с ВПП ${e.num}, курс вверх.` : 'Посадка на воду против ветра, курс вверх.'} Ветер ${r0(w.dir)} градусов, ${r1(w.spd)} метра в секунду"><circle cx="100" cy="100" r="97" fill="var(--band)"/><g stroke="var(--mute)" stroke-width="1.5">${ticks}</g>${card}${strip}${ar}</svg>`;
 }
-function tlHtml() {
-  if (!F) return '';
-  const hs = hours(F), sun = F.daily, ac = acSel(), out = [];
-  for (let k = 0; k <= MAX_K; k++) {
-    const t = kTime(k), h = hs.find(x => x.t === t) || (k === 0 ? hs[0] : null);
-    out.push(`<i class="b${h ? verdict(h, ac, { dark: isDark(h.t, sun) }).lvl : 3}"></i>`);
-  }
-  return `<div class="tl" aria-hidden="true">${out.join('')}</div>`;
+// Шкала бокового: ноль посередине, сторона показывает, откуда дует
+function xscale(e, w, a) {
+  const sg = e.cross >= 0 ? 1 : -1, cx = w.spd * e.k, cg = w.gust * e.k, p = v => (50 + sg * Math.min(v / (a.cross * 1.4) * 50, 48)).toFixed(1), side = cg < 0.5 ? '' : sg > 0 ? ' справа' : ' слева';
+  return `<div class="xs"><div class="xs-h"><span>Боковой${side}</span><span><b>${r1(cx)}</b>, порывом <b>${r1(cg)}</b> м/с</span></div>
+    <div class="xs-t" role="img" aria-label="Боковой ветер${side} ${r1(cx)}, в порыве ${r1(cg)} при лимите ${lim(a.cross)} метров в секунду"><i class="g" style="left:${p(cg)}%"></i><i style="left:${p(cx)}%"></i></div>
+    <div class="xs-l" aria-hidden="true"><span style="left:14.3%">${lim(a.cross)} слева</span><span style="left:50%">0</span><span style="left:85.7%">${lim(a.cross)} справа</span></div></div>`;
 }
-const kLabel = k => k === 0 ? `Сейчас, ${hhmm(G.cur.t)}` : `${dayLong(kTime(k))}, ${hhmm(kTime(k))}`;
-function viewMap() {
-  if (!G) return loading ? null : emptyState();
-  const ac = acSel(), rw = S.runways[0];
-  const pt = MS.pt || toXY(FIELD.lat, FIELD.lon);
-  const amph = S.aircraft.find(a => a.water);
-  return `
-  <div class="mapwrap${MS.fs ? ' fs' : ''}" id="mapwrap">
-    <div class="map" id="map" role="img" aria-label="Спутниковая карта 20 на 20 километров вокруг аэродрома Серёдка с анимацией ветра. Нажмите на точку карты, чтобы узнать ветер в ней.">
-      <img src="img/map-20km.webp" srcset="img/map-20km-sm.webp 800w, img/map-20km.webp 1600w" sizes="(min-width:900px) 620px, 100vw" alt="" width="1600" height="1600" decoding="async">
-      <canvas></canvas>
-      <span class="lbl" style="${pctPos(58.075, 28.035)}">Псковское<br>озеро</span>
-      ${amph ? `<span class="mk wpt" style="${pctPos(WATER.lat, WATER.lon)}" title="Точка прогноза для воды">${icon('waves')}</span>` : ''}
-      <span class="mk fld" style="${pctPos(FIELD.lat, FIELD.lon)}"><span class="rwy" style="transform:rotate(${rw ? rw.hdg : 20}deg)"></span><b>Серёдка</b></span>
-      <span class="mk sel" id="map-sel" style="left:${pt[0] * 100}%;top:${pt[1] * 100}%" ${MS.pt ? '' : 'hidden'}></span>
-      <button class="map-btn" type="button" id="map-fs" aria-label="${MS.fs ? 'Свернуть карту' : 'Карта во весь экран'}">${icon(MS.fs ? 'corners-in' : 'corners-out')}</button>
-      <span class="north" aria-hidden="true">С</span>
-      <span class="scale" aria-hidden="true"><i></i>5 км</span>
-    </div>
-    <div class="mside">
-    <section class="card mpanel">
-      <div class="tctl">
-        <button class="icon-btn" type="button" id="map-play" aria-label="${MS.play ? 'Пауза' : 'Проиграть 48 часов'}">${icon(MS.play ? 'pause' : 'play')}</button>
-        <div class="tsl"><output id="map-t">${esc(kLabel(MS.k))}</output>
-          <input type="range" id="map-k" min="0" max="${MAX_K}" step="1" value="${MS.k}" aria-label="Час прогноза">${tlHtml()}</div>
-      </div>
-      <div class="ro" id="map-ro" aria-live="polite">${mapReadout()}</div>
-    </section>
-  <section class="card mset">
-    ${acSelect('ac-map')}
-    <div class="legend"><span><i style="background:${MAPC[0]}"></i>порывы ниже 80% лимита</span><span><i style="background:${MAPC[1]}"></i>80-100%</span><span><i style="background:${MAPC[2]}"></i>выше ${esc(ac.wind)} м/с</span></div>
-    <p class="note">Полоса под ползунком показывает оценку вылета с аэродрома по часам: зелёный летаем, жёлтый на грани, красный не летаем, серый темно.</p>
-  </section>
-    </div>
-  </div>
-  <p class="foot">Ветер на 10 м по сетке 5×5 точек модели Open-Meteo, между точками значения сглажены, мелкие вихри модель не видит. Снимок: Sentinel-2 cloudless 2020, s2maps.eu, EOX IT Services GmbH (содержит изменённые данные Copernicus Sentinel 2020).</p>`;
+
+// ---------- лента дня ----------
+const bars = (d, L) => `<div class="bars" aria-hidden="true">${d.cells.map(c => c ? `<i class="c${c.v.lvl}${c.past ? ' past' : ''}" style="height:${ok(c.h.gust) ? Math.max(7, Math.min(100, c.h.gust / (L * 1.25) * 100)).toFixed(0) : 7}%"></i>` : '<i style="height:0"></i>').join('')}</div>`;
+const gustLim = () => isWater() ? ac().water : ac().wind;
+const nowHour = () => C.hourOf(now());
+function lenta(ds) {
+  const d = ds[day], L = gustLim(), box = $('#p-ln');
+  if (!d) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="ln-h"><button class="ib" type="button" data-day="-1" aria-label="Предыдущий день" ${day ? '' : 'disabled'}>${icon('caret-left')}</button><output id="when"></output><button class="now" type="button" data-now>Сейчас</button><button class="ib" type="button" data-day="1" aria-label="Следующий день" ${day < ds.length - 1 ? '' : 'disabled'}>${icon('caret-right')}</button></div>
+    <div class="band" id="band">${bars(d, L)}<span class="limln"></span><span class="limtx">порыв ${lim(L)} м/с</span><span class="cur" id="cur"></span><input type="range" id="hr" min="0" max="23" step="1" aria-label="Час вылета"></div>
+    <div class="hrs" aria-hidden="true">${[0, 3, 6, 9, 12, 15, 18, 21].map(h => `<span>${h}:00</span>`).join('')}</div>
+    <div class="ln-sum"><span>${d.runs.length ? `Окна на ${S.dur} ч: <b>${d.runs.map(C.runTxt).join(', ')}</b>` : `Окон на ${S.dur} ч нет`}</span>${d.sun ? `<span>светло ${hhmm(d.sun.a)}-${hhmm(d.sun.b)}</span>` : ''}</div>`;
+  cursor();
 }
-function setFs(on) {
-  MS.fs = on;
-  const w = $('#mapwrap'); if (w) w.classList.toggle('fs', on);
-  document.documentElement.classList.toggle('noscroll', on);
-  const b = $('#map-fs'); if (b) { b.innerHTML = icon(on ? 'corners-in' : 'corners-out'); b.setAttribute('aria-label', on ? 'Свернуть карту' : 'Карта во весь экран'); }
-  const de = document.documentElement;
-  if (on && !document.fullscreenElement && de.requestFullscreen) de.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+function cursor() {
+  const i = start == null ? nowHour() : C.hourOf(start); // подпись часа и оценку ставит parts()
+  $('#cur').style.setProperty('--i', i); $('[data-now]').hidden = start == null; $('#hr').value = i;
 }
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && MS.fs) setFs(false); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && MS.fs) setFs(false); });
-function setK(k) {
-  MS.k = k; if (anim) { anim.f = field(k); anim.redraw?.(); }
-  const o = $('#map-t'), r = $('#map-k'); if (o) o.textContent = kLabel(k); if (r && +r.value !== k) r.value = k;
-  const ro = $('#map-ro'); if (ro) ro.innerHTML = mapReadout();
+// выбрать час на дне i; прошедшие часы сегодняшнего дня означают «сейчас»
+function setHour(i, h) {
+  const ds = allDays(), d = ds[i]; if (!d) return false;
+  h = Math.max(0, Math.min(23, h));
+  if (i === 0 && h <= nowHour()) { day = 0; start = null; return true; }
+  const c = d.cells[h] || d.cells.findLast(Boolean); if (!c) return false;
+  day = i; start = c.h.t; return true;
 }
-function togglePlay(force) {
-  const on = force ?? !MS.play;
-  clearInterval(MS.play); MS.play = null;
-  if (on) MS.play = setInterval(() => setK(MS.k >= MAX_K ? 0 : MS.k + 1), 900);
-  const b = $('#map-play'); if (b) { b.innerHTML = icon(on ? 'pause' : 'play'); b.setAttribute('aria-label', on ? 'Пауза' : 'Проиграть 48 часов'); }
+const pick = h => { if (today !== C.dayKey(now())) aFlight(); if (setHour(day, h)) { cursor(); parts(); } };
+const goTo = t => setHour(allDays().findIndex(d => d.k === C.dayKey(t)), C.hourOf(t));
+const bestT = d => (d.runs[0] || d.near[0])?.a ?? d.noon?.t ?? d.t;
+function shift(by) {
+  const ds = allDays(), i = day + by; if (!ds[i]) return;
+  setHour(i, start == null ? C.hourOf(bestT(ds[i])) : C.hourOf(start)); aFlight();
+  focus(`[data-day="${by}"]:not(:disabled)`);
 }
-document.addEventListener('input', e => { if (e.target.id === 'map-k') { togglePlay(false); setK(+e.target.value); } });
-document.addEventListener('click', e => {
-  if (e.target.closest('#map-play')) return togglePlay();
-  if (e.target.closest('#map-fs')) return setFs(!MS.fs);
-  if (e.target.closest('#map-reset')) { MS.pt = null; $('#map-sel').hidden = true; $('#map-ro').innerHTML = mapReadout(); return; }
-  const m = e.target.closest('#map'); if (!m) return;
-  const rc = m.getBoundingClientRect(); MS.pt = [(e.clientX - rc.left) / rc.width, (e.clientY - rc.top) / rc.height];
-  const sel = $('#map-sel'); sel.hidden = false; sel.style.left = MS.pt[0] * 100 + '%'; sel.style.top = MS.pt[1] * 100 + '%';
-  $('#map-ro').innerHTML = mapReadout();
+
+// ---------- экран «Неделя» ----------
+function vWeek() {
+  if (!X.F) return loading ? null : emptyHtml();
+  const ds = allDays(), n = now(), old = ageS(isWater()); if (!ds.length) return emptyHtml();
+  const b = C.bestRun(ds), nb = b ? null : C.bestRun(ds, 'near'), L = gustLim();
+  const span = ([x, y]) => r0(x) === r0(y) ? `${r0(x)}` : x < 0 ? `${r0(x)}…${r0(y)}` : `${r0(x)}-${r0(y)}`;
+  const row = (d, i) => {
+    const sp = isWater() ? null : C.spread(X.M, d.sun, n), l = d.runs.length ? 0 : d.near.length ? 1 : 2, w = d.noon || {};
+    const txt = d.runs.length ? d.runs.map(C.runTxt).join(', ') : d.near.length ? `на грани ${d.near.map(C.runTxt).join(', ')}` : !d.lit ? 'светлое время прошло' : d.block ? `мешает ${low1(d.block).replace('нижняя ', '')}` : 'окон нет';
+    const name = i < 2 ? `${C.dayName(d.t, n)} <small>${C.dayMonth(d.t)}</small>` : `${up1(C.weekday(d.t))} <small>${C.dayMonth(d.t)}</small>`;
+    const models = !sp ? '' : sp.lvl ? `<span class="l${sp.lvl}">модели ${sp.lvl === 2 ? 'расходятся' : 'немного расходятся'}: максимум ${r0(sp.a)}-${r0(sp.b)}</span>` : '<span>модели согласны</span>';
+    return `<button class="wk" type="button" data-wk="${i}"><span class="d">${name}</span><span class="w l${l}">${txt}</span>${bars(d, L)}
+      <span class="m"><span>${icon(C.WMO_ICON(w.code))}${C.WMO(w.code)}</span>${d.T ? `<span>${span(d.T)}°</span>` : ''}${d.gust ? `<span>порывы ${span(d.gust)} м/с</span>` : ''}${models}</span></button>`;
+  };
+  return `<h1 class="page-h">Неделя</h1><p class="note">${esc(ac().name)}, ${isWater() ? 'на воде' : 'с аэродрома'}, полёт ${S.dur} ч</p>
+    <div class="best bleed">${old > 86400 ? `<b>Прогноз устарел</b><span class="note">Ему ${C.dur(old)}. Окна появятся, когда вернётся связь.</span>` : b ? `<span>Лучшее окно</span><b>${C.dayName(b.a, n)}, ${C.runTxt(b)}</b><span class="note">${C.dur(b.b - b.a)} подряд в пределах лимитов</span>`
+      : nb ? `<span>Чистых окон нет. Ближе всего к лимитам:</span><b>${C.dayName(nb.a, n)}, ${C.runTxt(nb)}</b>` : `<b>Окон нет</b><span class="note">За ${ds.length} дней ни одного промежутка на ${S.dur} ч, даже на грани.</span>`}</div>
+    <div class="sec">${ds.map(row).join('')}</div>
+    <div class="key sec">${[['c0', 'летаем'], ['c1', 'на грани'], ['c2', 'не летаем'], ['c3', 'темно']].map(([c, t]) => `<span><i style="background:var(--${c})"></i>${t}</span>`).join('')}</div>
+    <p class="note gap-s">Столбик это час, высота показывает порыв. Нажмите на день, чтобы открыть его по часам. Согласие моделей считается по порывам ICON, ECMWF и GFS в светлое время. Дальше трёх дней точность заметно падает.</p>`;
+}
+
+// ---------- экран «Сводки» ----------
+function metar(icao) { const m = X.MET[icao]; return m ? C.parseMetar(m.raw, now()) : null; }
+function vReports() {
+  const n = now();
+  if (!Object.keys(X.MET).length && !X.TAF.length) return loading ? null : `<h1 class="page-h">Сводки</h1><div class="empty">${icon('broadcast')}<b>Сводки не загрузились</b><button class="btn main" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
+  const one = s => {
+    const m = metar(s.icao), t = X.TAF.find(x => x.icaoId === s.icao), old = m && n - m.t > 5400, dead = t && t.validTimeTo < n;
+    const kv = m ? [['Ветер', C.windTxt(m)], ['Видимость', C.visTxt(m.vis)], m.wx.length ? ['Явления', m.wx.join(', ')] : null, ['Облачность', C.cloudsTxt(m)],
+      ['Температура', m.T == null ? 'нет данных' : `${m.T}°`, m.Td == null ? '' : `точка росы ${m.Td}°`], ['Давление', m.qnh ? `QNH ${m.qnh} гПа` : 'нет данных', m.qfe ? `QFE ${m.qfe} мм, аэродром ${s.name}` : '']].filter(Boolean) : [];
+    return `<section class="st"><div class="st-h"><h2>${s.name} <span>${s.icao}, ${s.note}</span></h2>${m ? `<span class="${old ? 'old' : ''}">${hhmm(m.t)}, ${C.dur(n - m.t)} назад${old ? ', сводка старая' : ''}</span>` : ''}</div>
+      ${m ? `<p class="raw">${esc(m.raw)}</p><dl class="kv">${kv.map(([k, v, x]) => `<div><dt>${k}</dt><dd>${esc(v)}${x ? `<small>${esc(x)}</small>` : ''}</dd></div>`).join('')}</dl>` : '<p class="note gap-s">METAR по этой станции пока нет.</p>'}
+      ${t && !dead ? `<div class="taf"><h3>Прогноз TAF <small>до ${hhmm(t.validTimeTo)}, ${low1(C.dayName(t.validTimeTo, n))}</small></h3><ol>${C.decodeTaf(t).filter(x => x.b > n).map(x => `<li><b>${hhmm(x.a)}-${hhmm(x.b)}${C.dayKey(x.b - 60) !== C.dayKey(x.a) ? '<small>следующего дня</small>' : ''}</b><span>${esc(x.text)}<small>${esc(x.kind)}</small></span></li>`).join('')}</ol><p class="raw">${esc(t.rawTAF)}</p></div>`
+        : dead ? '<p class="note gap-s">Последний TAF уже истёк, новый ещё не пришёл.</p>' : ''}</section>`;
+  };
+  return `<h1 class="page-h">Сводки</h1><p class="note">Фактическая погода соседних аэродромов. METAR выходит каждые 30 минут и приходит напрямую. TAF обновляется с задержкой до нескольких часов.</p><div class="sts">${C.STATIONS.map(one).join('')}</div>`;
+}
+
+// ---------- экран «Парк» ----------
+const openAc = new Set();
+function vFleet() {
+  const fld = (id, f, v, l) => `<div class="f"><label for="${id}">${l}</label><input class="inp" id="${id}" name="${id}" data-f="${f}" type="text" inputmode="decimal" autocomplete="off" value="${esc(v == null ? '' : lim(v))}"${f === 'water' ? ' placeholder="нет"' : ''}></div>`;
+  const name = (id, v, l) => `<div class="f"><label for="${id}">${l}</label><input class="inp" id="${id}" name="${id}" data-f="name" type="text" value="${esc(v)}" autocomplete="off"></div>`;
+  const craft = (a, i) => {
+    const r = X.F ? assess(a, { water: false }) : null;
+    return `<details class="ac" data-ac="${i}" ${openAc.has(i) ? 'open' : ''}><summary><b>${esc(a.name)}</b>${r ? tag(r.v.lvl) : '<span></span>'}${icon('caret-down')}<small>боковой ${lim(a.cross)}, порыв ${lim(a.wind)}${a.water ? `, вода ${lim(a.water)}` : ''} м/с</small></summary>
+      <div class="ed">${name(`n${i}`, a.name, 'Название')}${fld(`c${i}`, 'cross', a.cross, 'Боковой, м/с')}${fld(`w${i}`, 'wind', a.wind, 'Порыв, м/с')}${fld(`v${i}`, 'water', a.water, 'Вода, м/с')}
+      <div class="btns"><button class="btn main" type="button" data-use="${i}">${icon('airplane-takeoff')}Открыть полёт</button><button class="btn bad" type="button" data-delac="${i}" ${S.aircraft.length < 2 ? 'disabled' : ''}>${icon('trash')}Удалить</button></div></div></details>`;
+  };
+  const strip = (r, i) => `<div class="grp" data-rw="${i}"><div class="two">${name(`rn${i}`, r.name, `Полоса ${C.rwyName(r.hdg, S.decl)}`)}${fld(`rh${i}`, 'hdg', r0(r.hdg), 'Курс истинный, °')}</div>${S.runways.length > 1 ? `<button class="lnk" type="button" data-delrw="${i}">${icon('trash')}Удалить полосу ${esc(r.name)}</button>` : ''}</div>`;
+  return `<h1 class="page-h">Парк</h1><p class="note">Можно ли каждому аппарату вылететь с аэродрома сейчас на ${S.dur} ч, и его лимиты.</p>
+    ${S.checked ? '' : `<div class="warnb bleed"><span><b>Лимиты в списке условные.</b> Откройте каждый аппарат, впишите цифры из РЛЭ и подтвердите.</span><button class="btn" type="button" id="checked">${icon('check')}Лимиты сверены</button></div>`}
+    <div class="cols2"><section class="sec" aria-label="Аппараты">${S.aircraft.map(craft).join('')}<button class="btn gap-s" type="button" id="addac">${icon('plus')}Добавить аппарат</button></section>
+    <div><section class="sec"><h2>Полосы</h2><div class="grp">${S.runways.map(strip).join('')}<div class="btns"><button class="btn" type="button" id="addrw">${icon('plus')}Добавить полосу</button></div><p class="note">Курс указывают по карте, номер полосы приложение считает само с учётом склонения.</p></div></section>
+      <section class="sec"><h2>Аэродром</h2><div class="two" data-root>${fld('elev', 'elev', S.elev, 'Высота поля, м')}${fld('decl', 'decl', S.decl, 'Склонение, ° в.')}${fld('twi', 'twi', S.twi, 'Сумерки, мин')}</div><p class="note gap-s">Высота нужна для QFE. Сумерки: сколько минут до восхода и после заката считать светлыми, по умолчанию ноль.</p></section>
+      <section class="sec"><h2>Приложение</h2><div class="grp"><div class="seg" role="group" aria-label="Тема">${[['auto', 'Авто'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([k, t]) => `<button type="button" data-theme-set="${k}" aria-pressed="${S.theme === k}">${t}</button>`).join('')}</div>
+        <div class="btns">${installEvt ? `<button class="btn main" type="button" id="install">${icon('download-simple')}Установить на телефон</button>` : ''}<button class="btn bad" type="button" id="reset">Сбросить настройки</button></div>
+        <p class="note">Настройки хранятся только на этом устройстве.</p></div></section></div></div>`;
+}
+
+// ---------- карта ----------
+const map = createMap({
+  grid: () => X.G, now, icon, esc, aircraft: () => ac().name + (isWater() ? ', вода' : ''), runway: () => S.runways[0].hdg, limit: gustLim,
+  cellLevel: t => allDays().find(x => x.k === C.dayKey(t))?.cells[C.hourOf(t)]?.v.lvl ?? 4,
 });
 
-// ---------- рендер и события ----------
-const RENDER = { now: viewNow, map: viewMap, forecast: viewForecast, water: viewWater, reports: viewReports, settings: viewSettings };
-const AFTER = { forecast: afterForecast, water: afterWater, map: startMap };
+// ---------- рендер ----------
+const RENDER = { flight: vFlight, week: vWeek, map: () => map.view() ?? (loading ? null : emptyHtml()), reports: vReports, fleet: vFleet };
+const AFTER = { flight: aFlight, map: map.start };
 function render() {
-  const v = cur();
+  const v = view(), el = $('#v-' + v), h = RENDER[v]();
+  if (v !== 'map') map.leave();
   VIEWS.forEach(k => { $('#v-' + k).hidden = k !== v; });
-  if (v !== 'map') { stopMap(); togglePlay(false); if (MS.fs) setFs(false); }
-  $$('.tab, #gear').forEach(t => { if (t.dataset.view === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
-  const html = RENDER[v]();
-  const sec = $('#v-' + v);
-  if (html != null) sec.innerHTML = html;
-  else if (!sec.innerHTML.trim()) sec.innerHTML = '<div class="sk" style="height:340px"></div><div class="sk" style="height:150px;margin-top:12px"></div>';
-  AFTER[v]?.();
-  setStatus();
+  $$('.nav a').forEach(a => {
+    const on = a.hash.slice(1) === v; if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    a.querySelector('use').setAttribute('href', `vendor/icons.svg#${a.dataset.i}${on ? '-f' : ''}`);
+  });
+  if (h != null) { el.innerHTML = h; AFTER[v]?.(); } else if (!el.innerHTML.trim()) el.innerHTML = skel;
+  document.title = `${TITLE[v]}, Серёдка`; shown = v; status();
 }
-$$('.tab').forEach(t => t.addEventListener('click', () => {
-  if (location.hash.slice(1) !== t.dataset.view) { location.hash = t.dataset.view; window.scrollTo({ top: 0 }); }
-}));
-window.addEventListener('hashchange', () => { render(); $('#main').focus({ preventScroll: true }); });
+// Тихое обновление не трогает экран, где человек печатает, водит пальцем или смотрит карту
+function refresh() {
+  const v = view(), id = document.activeElement?.id;
+  if (v !== shown) return render();
+  if (v === 'fleet' && (openAc.size || $('#v-fleet').contains(document.activeElement)) || v === 'map' && $('#mapw')) return status();
+  if (v === 'flight' && $('#p-vd')) { if (!dragging) { aFlight(); if (id === 'hr' || id === 'own') focus('#' + id); } return status(); }
+  const wk = document.activeElement?.dataset?.wk; render(); if (wk != null) focus(`[data-wk="${wk}"]`);
+}
+function theme() {
+  const r = document.documentElement; if (S.theme === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', S.theme);
+  $$('meta[name=theme-color]').forEach((m, i) => { m.content = (S.theme === 'auto' ? i === 1 : S.theme === 'dark') ? '#0b1420' : '#ffffff'; });
+}
 
+// ---------- события ----------
+const bandHour = e => { const r = $('#band').getBoundingClientRect(); return Math.max(0, Math.min(23, Math.floor((e.clientX - r.left) / r.width * 24))); };
+document.addEventListener('pointerdown', e => { const b = e.target.closest('#band'); if (!b || e.button) return; dragging = true; b.setPointerCapture(e.pointerId); pick(bandHour(e)); });
+document.addEventListener('pointermove', e => { if (dragging && $('#band') && bandHour(e) !== +$('#hr').value) pick(bandHour(e)); });
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { dragging = false; });
+document.addEventListener('input', e => { if (e.target.id === 'hr') pick(+e.target.value); });
+
+function remove(list, i, msg) {
+  const sel = S.sel, [x] = S[list].splice(i, 1);
+  if (list === 'aircraft') { openAc.clear(); if (S.sel >= i && S.sel > 0) S.sel--; }
+  save(); render(); toast(`${msg}: ${x.name}`, () => { S[list].splice(i, 0, x); S.sel = sel; save(); render(); });
+}
+const BTN = {
+  refresh: () => load(true), share, own: ownWind,
+  checked: () => { S.checked = true; render(); saved('Лимиты подтверждены'); },
+  addac: () => { const i = S.aircraft.push({ name: 'Новый аппарат', cross: 6, wind: 12 }) - 1; S.checked = false; openAc.add(i); save(); render(); $(`#n${i}`)?.select(); },
+  addrw: () => { const i = S.runways.push({ name: 'Грунт', hdg: 20 }) - 1; save(); render(); $(`#rn${i}`)?.select(); },
+  reset: () => { const old = S; S = C.fixSettings(null); openAc.clear(); save(); theme(); render(); toast('Настройки сброшены', () => { S = old; save(); theme(); render(); }); },
+  install: () => { installEvt?.prompt(); installEvt = null; render(); },
+};
 document.addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.matches('[data-retry]')) load();
-  else if (b.matches('[data-chip]')) { S.sel = +b.dataset.chip; save(); selH = 0; render(); $(`[data-chip="${S.sel}"]`)?.scrollIntoView({ inline: 'center', block: 'nearest' }); }
-  else if (b.matches('[data-h]')) pickHour(+b.dataset.h);
-  else if (b.matches('[data-hw]')) pickWater(+b.dataset.hw);
-  else if (b.matches('[data-delrw]')) { S.runways.splice(+b.dataset.delrw, 1); save(); render(); toast('Полоса удалена'); }
-  else if (b.matches('[data-delac]')) { S.aircraft.splice(+b.dataset.delac, 1); S.sel = 0; save(); render(); toast('Аппарат удалён'); }
-  else if (b.id === 'addrw') { S.runways.push({ name: 'Грунт', hdg: 20 }); save(); render(); $(`#rwn${S.runways.length - 1}`)?.focus(); }
-  else if (b.id === 'addac') { S.aircraft.push({ name: 'Новый аппарат', cross: 6, wind: 12 }); save(); render(); $(`#acn${S.aircraft.length - 1}`)?.select(); }
-  else if (b.id === 'reset') { confirmReset = true; render(); $('#reset-yes')?.focus(); }
-  else if (b.id === 'reset-no') { confirmReset = false; render(); }
-  else if (b.id === 'reset-yes') { S = clone(DEFAULTS); confirmReset = false; save(); render(); toast('Настройки сброшены'); }
+  const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (BTN[b.id]) BTN[b.id]();
+  else if ('retry' in d) load(true);
+  else if (d.mode) { mode = d.mode; render(); focus(`[data-mode="${mode}"]`); }
+  else if (d.go) { goTo(+d.go); aFlight(); focus('#hr'); }
+  else if (d.day) shift(+d.day);
+  else if ('now' in d) { start = null; day = 0; aFlight(); focus('#hr'); }
+  else if (d.wk) { goTo(bestT(allDays()[+d.wk])); location.hash = 'flight'; }
+  else if (d.use) { S.sel = +d.use; mode = 'field'; start = null; day = 0; save(); location.hash = 'flight'; }
+  else if (d.delac) remove('aircraft', +d.delac, 'Аппарат удалён');
+  else if (d.delrw) remove('runways', +d.delrw, 'Полоса удалена');
+  else if (d.themeSet) { S.theme = d.themeSet; save(); theme(); render(); focus(`[data-theme-set="${S.theme}"]`); }
 });
+document.addEventListener('toggle', e => { const i = e.target.dataset?.ac; if (i != null) openAc[e.target.open ? 'add' : 'delete'](+i); }, true);
+
+const RANGE = { cross: [0.5, 40], wind: [0.5, 40], water: [0.5, 40], hdg: [0, 360], twi: [0, 60], elev: [-50, 3000], decl: [-40, 40] };
 document.addEventListener('change', e => {
-  const el = e.target;
-  if (el.matches('[data-acsel]')) { S.sel = +el.value; save(); selH = 0; render(); return; }
-  if (el.id === 'decl') { const v = parseFloat(el.value.replace(',', '.')); if (!isNaN(v)) { S.decl = v; save(); render(); toast('Сохранено'); } return; }
-  const row = el.closest('.frow'); if (!row || !el.dataset.f) return;
-  const obj = row.dataset.rw != null ? S.runways[+row.dataset.rw] : S.aircraft[+row.dataset.ac], f = el.dataset.f;
-  if (f === 'name') obj.name = el.value.trim() || obj.name;
-  else if (el.value === '' && f === 'water') delete obj.water;
-  else { const v = parseFloat(el.value.replace(',', '.')); if (isNaN(v) || v < 0) { el.value = obj[f] ?? ''; return; } obj[f] = f === 'hdg' ? norm(Math.round(v)) : v; }
-  save(); render(); toast('Сохранено');
+  const el = e.target, f = el.dataset.f;
+  if (el.id === 'sel') { S.sel = +el.value; if (!ac().water) mode = 'field'; save(); render(); focus('#sel'); return; }
+  if (el.id === 'dur') { S.dur = +el.value; save(); aFlight(); return; }
+  if (!f) return;
+  const rw = el.closest('[data-rw]'), o = el.closest('[data-root]') ? S : rw ? S.runways[+rw.dataset.rw] : S.aircraft[+el.closest('[data-ac]').dataset.ac];
+  const s = el.value.trim(), x = s === '' ? NaN : +s.replace(',', '.');
+  const back = msg => { el.value = o[f] == null ? '' : f === 'name' ? o[f] : lim(o[f]); toast(msg); };
+  if (f === 'name') { if (!s) return back('Название не может быть пустым'); o.name = s; }
+  else if (f === 'water' && !s) delete o.water;
+  else if (!ok(x) || x < RANGE[f][0] || x > RANGE[f][1]) return back(`Нужно число от ${lim(RANGE[f][0])} до ${RANGE[f][1]}`);
+  else o[f] = f === 'hdg' ? norm(Math.round(x)) : x;
+  saved('Сохранено');
+  // перерисовать после того, как фокус уйдёт в следующее поле, и вернуть его туда
+  setTimeout(() => { const id = document.activeElement?.id; render(); if (id) focus('#' + CSS.escape(id)); }, 0);
 });
+window.addEventListener('hashchange', () => { if (location.hash === '#water' && ac().water) mode = 'water'; render(); scrollTo(0, 0); focus('#main'); });
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+
+// ---------- свой замер ветра ----------
+function ownWind() {
+  const dlg = $('#dlg'), cur = man && now() - man.t < 3600 ? man : null, q = s => dlg.querySelector(s);
+  const num = s => { const v = q(s).value.trim().replace(',', '.'); return v === '' ? null : +v; };
+  const inp = (id, l, v) => `<div class="f"><label for="${id}">${l}</label><input class="inp" id="${id}" name="${id}" type="text" inputmode="decimal" autocomplete="off" value="${v == null ? '' : lim(v)}"></div>`;
+  dlg.innerHTML = `<form novalidate><h2>Свой замер ветра</h2><p class="note">По анемометру или колдуну. Действует час. Оценка берёт худшее из замера и прогноза на этот час.</p>
+    <div class="f"><span id="rl">Откуда дует</span><div class="rose" role="group" aria-labelledby="rl">${['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'].map((t, i) => `<button class="btn" type="button" data-dir="${i * 45}">${t}</button>`).join('')}</div></div>
+    <div class="ed3">${inp('md', 'Градусы', cur && r0(cur.dir))}${inp('ms', 'Ветер, м/с', cur?.spd)}${inp('mg', 'Порыв, м/с', cur?.gust)}</div>
+    <p class="err" id="me" role="alert"></p>
+    <div class="btns"><button class="btn main" type="submit">Пересчитать</button>${cur ? '<button class="btn bad" type="button" id="mdel">Убрать замер</button>' : ''}<button class="btn" type="button" id="mx">Отмена</button></div></form>`;
+  const mark = () => dlg.querySelectorAll('[data-dir]').forEach(b => b.setAttribute('aria-pressed', num('#md') != null && norm(num('#md')) === +b.dataset.dir));
+  dlg.onclick = e => {
+    const b = e.target.closest('button');
+    if (e.target === dlg || b?.id === 'mx') dlg.close();
+    else if (b?.dataset.dir) { q('#md').value = b.dataset.dir; mark(); }
+    else if (b?.id === 'mdel') { man = null; write(MAN, null); dlg.close(); parts(); }
+  };
+  q('#md').oninput = mark; mark();
+  q('form').onsubmit = e => {
+    e.preventDefault();
+    const D = num('#md'), s = num('#ms'), g = num('#mg');
+    const bad = !ok(D) || D < 0 || D > 360 ? ['#md', 'Укажите, откуда дует: кнопкой или числом от 0 до 360.'] : !ok(s) || s < 0 || s > 50 ? ['#ms', 'Укажите ветер от 0 до 50 м/с.'] : g != null && (!ok(g) || g < s || g > 60) ? ['#mg', 'Порыв не может быть меньше ветра.'] : null;
+    if (bad) { q('#me').textContent = bad[1]; q(bad[0]).focus(); return; }
+    man = { t: Math.floor(now()), dir: norm(D), spd: s, gust: g }; write(MAN, man); start = null; day = 0; dlg.close(); aFlight(); toast('Оценка пересчитана по вашему замеру');
+  };
+  dlg.showModal();
+}
+
+// ---------- отправка сводки ----------
+async function share() {
+  const r = X.F ? assess(ac(), { start }) : null, w = r?.w, n = now();
+  if (!w || !ok(w.spd) || !ok(w.dir) || !ok(w.gust)) return toast('Нет данных для отправки');
+  const e = isWater() ? null : C.bestEnd(S, w.dir, w.spd), nx = C.nextRun(allDays(), n);
+  const text = [`Серёдка ULOR, ${low1(C.dayName(r.at, n))} ${hhmm(r.at)}`,
+    `${ac().name}${isWater() ? ', вода' : ''}, полёт ${S.dur} ч: ${LBL[r.v.lvl].toLowerCase()}${r.v.why.length ? ` (${r.v.why.slice(0, 3).join('; ')})` : ''}`,
+    `Ветер ${pad3(w.dir)}° ${r1(w.spd)} м/с, порывы ${r1(w.gust)}, ${w.man ? 'замер на поле' : 'прогноз'}`,
+    e ? `ВПП ${e.num}, боковой ${r1(w.spd * e.k)}, порывом ${r1(w.gust * e.k)} м/с` : '',
+    nx ? `Ближайшее окно: ${low1(C.dayName(nx.a, n))} ${C.runTxt(nx)}` : ''].filter(Boolean).join('\n');
+  const url = location.origin + location.pathname;
+  try {
+    if (navigator.share) await navigator.share({ title: 'Погода, Серёдка', text, url });
+    else { await navigator.clipboard.writeText(`${text}\n${url}`); toast('Сводка скопирована'); }
+  } catch (x) { if (x.name !== 'AbortError') toast('Не удалось отправить сводку'); }
+}
 
 // ---------- загрузка ----------
-const H = 'temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,cloud_cover,cloud_cover_low,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m,wind_speed_80m,wind_direction_80m';
-const C = 'temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover,cloud_cover_low,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m';
-const om = p => `https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&current=${C}&hourly=${H}&daily=sunrise,sunset&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
-async function getJ(url, ms = 9000) {
-  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), ms);
-  try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return await r.json(); }
-  finally { clearTimeout(tm); }
+const HRS = 'temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,cloud_cover,cloud_cover_low,visibility,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,wind_speed_80m,wind_direction_80m,wind_speed_120m,wind_direction_120m,wind_speed_180m,wind_direction_180m,wind_speed_925hPa,wind_direction_925hPa,geopotential_height_925hPa,snow_depth,soil_temperature_0cm';
+const CUR = 'temperature_2m,dew_point_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover,cloud_cover_low,visibility,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+const OM = 'https://api.open-meteo.com/v1/forecast?', TAIL = '&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime';
+const BOTH = `latitude=${C.FIELD.lat},${C.WATER.lat}&longitude=${C.FIELD.lon},${C.WATER.lon}`;
+async function get(url, kind = 'json', ms = 10000) {
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return await r[kind](); } finally { clearTimeout(tm); }
 }
-const sig = () => [F?.current?.time, Wt?.current?.time, D?.updated, G?.cur?.t].join('|');
-async function load(silent = false) {
-  if (loading) return;
-  loading = true; const btn = $('#refresh');
-  if (!silent) { btn.setAttribute('aria-busy', 'true'); btn.disabled = true; }
-  setStatus();
-  const before = sig(), needGrid = !G || Date.now() - gAt > 15 * 60000;
-  const [d, f, w, g] = await Promise.allSettled([getJ('data/aviation.json?t=' + Date.now()), getJ(om(FIELD)), getJ(om(WATER)), needGrid ? getJ(gridUrl(), 12000) : Promise.reject(0)]);
-  if (d.status === 'fulfilled') D = d.value;
-  if (f.status === 'fulfilled') { F = f.value; mode = 'live'; fetchedAt = checkedAt = Date.now(); }
-  else if (D?.forecast?.field) { F = D.forecast.field; mode = 'cached'; fetchedAt = new Date(D.updated).getTime(); }
-  else if (!F) mode = 'off';
-  if (w.status === 'fulfilled') Wt = w.value; else if (D?.forecast?.water && !Wt) Wt = D.forecast.water;
-  if (g.status === 'fulfilled' && Array.isArray(g.value)) { G = packGrid(g.value); gAt = Date.now(); }
-  else if (needGrid && !G && D?.grid) G = D.grid;
-  loading = false; btn.removeAttribute('aria-busy'); btn.disabled = false;
-  if (!silent || sig() !== before) render(); else setStatus();
+const pair = a => { if (!Array.isArray(a) || a.length !== 2 || !a[0].current || !a[1].current) throw new Error('неожиданный ответ'); return a; };
+const hours = f => Array.isArray(f?.hourly?.time) && f.hourly.time.length >= 2;
+const JOBS = { // [период в минутах, работа]; false означает «пропущено»
+  F: [10, async () => { const [f, w] = pair(await get(`${OM}${BOTH}&current=${CUR}&hourly=${HRS}&daily=sunrise,sunset&past_days=2&forecast_days=7${TAIL}`, 'json', 15000)); if (!hours(f) || !hours(w)) throw new Error('нет часов'); X.F = f; X.W = w; X.at.W = X.at.C = Date.now(); }],
+  C: [1, async () => { if (!X.F?.hourly || !X.W?.hourly) return false; const [f, w] = pair(await get(`${OM}${BOTH}&current=${CUR}${TAIL}`)); X.F.current = f.current; X.W.current = w.current; }],
+  MET: [5, async () => { const t = await get('https://metar.vatsim.net/' + C.STATIONS.map(s => s.icao).join(','), 'text'); if (!t.split('\n').filter(putMetar).length) throw new Error('нет сводок'); }],
+  G: [15, async () => { const g = await get(gridUrl(), 'json', 15000); if (!Array.isArray(g) || g.length !== 25) throw new Error('неожиданный ответ'); X.G = packGrid(g); }],
+  M: [60, async () => { X.M = await get(`${OM}latitude=${C.FIELD.lat}&longitude=${C.FIELD.lon}&hourly=wind_gusts_10m&models=icon_eu,ecmwf_ifs025,gfs_seamless&forecast_days=7${TAIL}`); }],
+  D: [15, async () => server(await get('data/aviation.json'))],
+};
+function putMetar(raw) { // принимаем только сводку не старше той, что уже есть
+  const m = C.parseMetar(raw, now()); if (!m || !C.STATIONS.some(s => s.icao === m.icao)) return false;
+  const o = metar(m.icao); if (!o || m.t >= o.t) X.MET[m.icao] = { raw: m.raw }; return true;
 }
-$('#refresh').addEventListener('click', () => load());
-document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - checkedAt > 60000) load(true); });
-setInterval(setStatus, 1000);
-setInterval(() => { if (!document.hidden) load(true); }, 60000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-load();
-render();
+function server(d) { // данные, собранные на GitHub: TAF и резерв, если прямые источники недоступны
+  if (Array.isArray(d.taf)) X.TAF = d.taf;
+  (d.metar || []).forEach(m => putMetar(m.rawOb || ''));
+  for (const [k, n] of [['F', 'field'], ['W', 'water']]) { // у поля и воды свой возраст
+    const t = Date.parse(d.at?.[n]), x = d.forecast?.[n];
+    if (hours(x) && t > (X.at[k] || 0)) { X[k] = x; X.at[k] = t; }
+  }
+  if (d.grid && !X.G) X.G = d.grid;
 }
+const tried = {};
+async function run(k, force) {
+  if (!force && Date.now() - Math.max(X.at[k] || 0, tried[k] || 0) < JOBS[k][0] * 60000 - 2000) return;
+  tried[k] = Date.now(); if (await JOBS[k][1]() !== false) X.at[k] = Date.now();
+}
+async function load(force = false) {
+  if (loading) return; loading = true; const b = $('#refresh');
+  if (force) { b.setAttribute('aria-busy', 'true'); b.disabled = true; }
+  status();
+  const main = run('F', force); main.then(() => { if (shown !== 'map') refresh(); }, () => {}); // прогноз показываем, не дожидаясь остального
+  const [f] = await Promise.allSettled([main, run('MET', force), run('G', force), run('M', force)]);
+  if (f.status === 'fulfilled') await run('C').catch(() => {});
+  await run('D', force).catch(() => {}); // после прямых источников, чтобы резерв не перебил свежий прогноз
+  loading = false; b.removeAttribute('aria-busy'); b.disabled = false;
+  write(CACHE, X); refresh();
+  if (force) toast(f.status === 'fulfilled' ? 'Данные обновлены' : 'Нет связи с сервером погоды');
+}
+setInterval(() => { status(); if (shown === 'flight' && !dragging && (start != null && start <= now() || today !== C.dayKey(now()))) aFlight(); }, 1000);
+setInterval(() => { if (!document.hidden) load(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+window.addEventListener('online', () => { for (const k in tried) tried[k] = 0; load(); });
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller; // при первом открытии предлагать нечего
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('Вышла новая версия', () => location.reload(), 'Открыть'); });
+}
+if (location.hash === '#water' && ac().water) mode = 'water';
+theme(); const first = load(); render(); first.catch(() => {});

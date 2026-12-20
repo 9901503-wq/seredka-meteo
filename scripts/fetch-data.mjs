@@ -1,5 +1,5 @@
 // Собирает METAR/TAF и прогноз в data/aviation.json.
-// Запускается GitHub Actions каждые 30 минут (Node 20+, без зависимостей).
+// Запускается GitHub Actions по расписанию, фактически раз в 3-6 часов (Node 20+, без зависимостей).
 import { readFile, writeFile } from 'node:fs/promises';
 
 const OUT = new URL('../data/aviation.json', import.meta.url);
@@ -10,12 +10,13 @@ const POINTS = {
 const HOURLY = [
   'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation',
   'precipitation_probability', 'weather_code', 'cloud_cover', 'cloud_cover_low',
-  'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
-  'wind_speed_80m', 'wind_direction_80m',
+  'visibility', 'pressure_msl', 'surface_pressure', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
+  'wind_speed_80m', 'wind_direction_80m', 'wind_speed_120m', 'wind_direction_120m', 'wind_speed_180m', 'wind_direction_180m',
+  'snow_depth', 'soil_temperature_0cm',
 ].join(',');
 const CURRENT = [
   'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation',
-  'weather_code', 'cloud_cover', 'cloud_cover_low', 'visibility', 'pressure_msl',
+  'weather_code', 'cloud_cover', 'cloud_cover_low', 'visibility', 'pressure_msl', 'surface_pressure',
   'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
 ].join(',');
 
@@ -37,7 +38,7 @@ const packGrid = arr => ({
 export const forecastUrl = ({ lat, lon }) =>
   `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
   `&current=${CURRENT}&hourly=${HOURLY}&daily=sunrise,sunset` +
-  `&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
+  `&past_days=2&forecast_days=7&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
 
 async function getJson(url) {
   const r = await fetch(url, { headers: { 'User-Agent': 'seredka-meteo/1.0' } });
@@ -50,10 +51,11 @@ try { prev = JSON.parse(await readFile(OUT, 'utf8')); } catch {}
 
 const out = { updated: new Date().toISOString(), ...prev };
 out.updated = new Date().toISOString();
+out.at = { ...(prev.at || {}) }; // когда каждый источник ответил в последний раз
 
 const jobs = {
-  metar: () => getJson('https://aviationweather.gov/api/data/metar?ids=ULOO,ULLI&format=json&hours=2'),
-  taf: () => getJson('https://aviationweather.gov/api/data/taf?ids=ULOO,ULLI&format=json'),
+  metar: () => getJson('https://aviationweather.gov/api/data/metar?ids=ULOO,ULLI,EETU&format=json&hours=2'),
+  taf: () => getJson('https://aviationweather.gov/api/data/taf?ids=ULOO,ULLI,EETU&format=json'),
   field: () => getJson(forecastUrl(POINTS.field)),
   water: () => getJson(forecastUrl(POINTS.water)),
   grid: () => getJson(gridUrl()),
@@ -74,8 +76,10 @@ for (const [k, fn] of Object.entries(jobs)) {
     } else if (k === 'grid') {
       out.grid = packGrid(v);
     } else {
+      if (!v.hourly?.time?.length) throw new Error('пустой прогноз');
       out.forecast = { ...(out.forecast || {}), [k]: v };
     }
+    out.at[k] = new Date().toISOString();
   } catch (e) {
     console.error('fail', k, e.message);
   }
