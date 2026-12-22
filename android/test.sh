@@ -1,0 +1,16 @@
+# Ставит APK на эмулятор, открывает его в Chrome и без Chrome, сохраняет снимки и журнал
+set -x; mkdir -p shots; P=aero.seredka.meteo
+adb install app.apk || exit 1
+adb root; sleep 3; adb wait-for-device
+adb shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run" > /data/local/tmp/chrome-command-line'
+adb shell am set-debug-app --persistent com.android.chrome
+adb shell dumpsys package com.android.chrome | grep -m1 versionName
+sleep 20; adb shell pm verify-app-links --re-verify $P; sleep 5; adb shell pm get-app-links $P | tee shots/links.txt
+shot() { adb exec-out screencap -p > shots/$1.png; }
+adb shell monkey -p $P -c android.intent.category.LAUNCHER 1; sleep 3; shot splash; sleep 40; shot chrome
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" | tee shots/activity.txt
+adb shell am force-stop $P; adb shell pm disable-user --user 0 com.android.chrome
+adb shell monkey -p $P -c android.intent.category.LAUNCHER 1; sleep 30; shot webview
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" | tee -a shots/activity.txt
+adb logcat -d | grep -iE "FATAL|AndroidRuntime|OriginVerifier|digital_asset|$P" | tail -80 > shots/log.txt
+exit 0

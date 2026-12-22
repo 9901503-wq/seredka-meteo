@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Метео ULOR</string>
+    <string name="asset_statements" translatable="false">[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://9901503-wq.github.io\"}}]</string>
+    <color name="icon">#ff5b14</color>
+    <color name="bar">#ffffff</color>
+    <color name="bar_dark">#0b1420</color>
+    <color name="splash">#ffffff</color>
+    <style name="Launcher" parent="@android:style/Theme.Translucent.NoTitleBar" />
+    <style name="Fallback" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+</resources>

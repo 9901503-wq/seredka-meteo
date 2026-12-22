@@ -1,0 +1,61 @@
+# Сборка приложения для Android. Запускается вручную.
+# build: неподписанный APK и инструмент подписи. Ключ хранится у владельца, на GitHub его нет.
+# test: берёт подписанный APK из черновика выпуска и открывает его на эмуляторе.
+name: android
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { type: choice, options: [build, test], default: build }
+      tag: { description: 'Выпуск для проверки', default: 'v1.0' }
+permissions: {}
+jobs:
+  build:
+    if: inputs.mode == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: gradle -p android :app:assembleRelease --no-daemon --console=plain
+      - run: |
+          mkdir out
+          cp android/app/build/outputs/apk/release/*unsigned.apk out/unsigned.apk
+          cp "$ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar" out/
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 out/unsigned.apk | tail -1
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging out/unsigned.apk | tee out/badging.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: apk, path: out, retention-days: 3 }
+  fetch:
+    if: inputs.mode == 'test'
+    runs-on: ubuntu-24.04
+    permissions: { contents: write } # черновик выпуска виден только с этим правом
+    steps:
+      - run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -O app.apk
+        env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ inputs.tag }}' }
+      - uses: actions/upload-artifact@v7
+        with: { name: signed, path: app.apk, retention-days: 1 }
+  test:
+    needs: fetch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v7
+        with: { name: signed }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@c9c93e6ba9c4194322e114c40970d5983d9a07cc # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash android/test.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: screens, path: shots, retention-days: 3 }
