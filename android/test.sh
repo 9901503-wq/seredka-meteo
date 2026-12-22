@@ -2,6 +2,9 @@
 set -x; mkdir -p shots; P=aero.seredka.meteo
 adb install app.apk || exit 1
 adb root; sleep 3; adb wait-for-device
+# без сети проверка ничего не значит
+for i in $(seq 1 24); do adb shell ping -c1 -W2 9901503-wq.github.io > /dev/null 2>&1 && NET=1 && break; [ $((i % 8)) = 0 ] && adb shell "svc wifi disable; svc wifi enable"; sleep 5; done
+[ "$NET" = 1 ] || { echo "НА ЭМУЛЯТОРЕ НЕТ ИНТЕРНЕТА"; exit 1; }
 adb shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run" > /data/local/tmp/chrome-command-line'
 adb shell am set-debug-app --persistent com.android.chrome
 adb shell dumpsys package com.android.chrome | grep -m1 versionName
