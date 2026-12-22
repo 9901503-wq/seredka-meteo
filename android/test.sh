@@ -13,4 +13,6 @@ adb shell am force-stop $P; adb shell pm disable-user --user 0 com.android.chrom
 adb shell monkey -p $P -c android.intent.category.LAUNCHER 1; sleep 30; shot webview
 adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" | tee -a shots/activity.txt
 adb logcat -d | grep -iE "FATAL|AndroidRuntime|OriginVerifier|digital_asset|$P" | tail -80 > shots/log.txt
-exit 0
+adb logcat -d | grep -A25 "FATAL EXCEPTION" > shots/crash.txt
+if grep -q "Process: $P" shots/crash.txt; then echo "ПРИЛОЖЕНИЕ УПАЛО"; exit 1; fi
+if [ "$(grep -c "topResumedActivity.*\(chrome\|$P\)" shots/activity.txt)" -lt 2 ]; then echo "ЭКРАН НЕ ОТКРЫЛСЯ"; exit 1; fi

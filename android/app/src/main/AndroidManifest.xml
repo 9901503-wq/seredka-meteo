@@ -7,6 +7,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
         android:theme="@style/Launcher">
 
         <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
@@ -36,6 +37,12 @@
                 <data android:scheme="https" android:host="9901503-wq.github.io" android:pathPrefix="/seredka-meteo/" />
             </intent-filter>
         </activity>
+
+        <!-- Обязателен: библиотека обращается к нему при каждом запуске, без него приложение падает -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity">
+            <meta-data android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL" android:value="https://9901503-wq.github.io/seredka-meteo/" />
+        </activity>
+        <activity android:name="com.google.androidbrowserhelper.trusted.FocusActivity" />
 
         <activity
             android:name="com.google.androidbrowserhelper.trusted.WebViewFallbackActivity"
