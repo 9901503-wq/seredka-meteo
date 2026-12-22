@@ -7,5 +7,9 @@
     <color name="bar_dark">#0b1420</color>
     <color name="splash">#ffffff</color>
     <style name="Launcher" parent="@android:style/Theme.Translucent.NoTitleBar" />
-    <style name="Fallback" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+    <bool name="light">true</bool>
+    <style name="Fallback" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/splash</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
 </resources>

@@ -73,7 +73,7 @@ select{appearance:none;-webkit-appearance:none;padding-right:34px;text-overflow:
 
 /* ---------- полёт ---------- */
 .fl{display:flex;flex-direction:column}#p-wd{order:2}#p-ln{order:3}#p-ft{order:4;margin-top:14px}#p-ft.first{order:1;margin:0}
-.ctl{display:grid;grid-template-columns:minmax(0,1fr) 124px;gap:8px;padding:10px 0}
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:8px;padding:10px 0}
 .vd{padding-block:14px;color:#fff;transition:background-color .2s}
 .vd.l0{background:var(--s0)}.vd.l1{background:var(--s1);color:#241900}.vd.l2{background:var(--s2)}.vd.l3{background:var(--s3)}.vd.l4{background:var(--s4)}
 .vd b{display:flex;align-items:center;gap:10px;font:850 46px/.95 var(--disp)}

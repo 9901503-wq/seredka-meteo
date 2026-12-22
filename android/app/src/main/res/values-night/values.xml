@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="splash">#0b1420</color>
-    <style name="Fallback" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
+    <bool name="light">false</bool>
+    <style name="Fallback" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:statusBarColor">@color/splash</item>
+    </style>
 </resources>
