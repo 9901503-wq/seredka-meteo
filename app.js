@@ -1,5 +1,5 @@
 import * as C from './core.js';
-import { createMap, gridUrl, packGrid } from './map.js';
+import { createMap, gridUrl, packGrid, goodGrid } from './map.js';
 const { ok, r1, r0, pad3, hhmm, norm, compass, LBL } = C;
 
 // ---------- хранилище ----------
@@ -10,6 +10,7 @@ let S = C.fixSettings(read(KEY));
 const save = () => write(KEY, S);
 // F поле, W вода, G сетка карты, M три модели, MET сводки, TAF; at: время получения каждого источника, мс
 const X = { F: null, W: null, G: null, M: null, MET: {}, TAF: [], at: {}, ...(read(CACHE) || {}) };
+if (!goodGrid(X.G)) { X.G = null; X.at.G = 0; } // сетка прошлой версии покрывала другой квадрат
 let man = read(MAN), mode = 'field', start = null, day = 0, loading = false, dragging = false, installEvt = null, shown = '';
 
 // ---------- мелочи ----------
@@ -28,6 +29,7 @@ const isWater = () => mode === 'water' && !!ac().water;
 const src = () => isWater() ? X.W : X.F;
 const tag = l => `<span class="tag l${l}">${icon(VI[l])}${LBL[l]}</span>`;
 const VIEWS = ['flight', 'week', 'map', 'reports', 'fleet'];
+const NAME = 'погода на аэродроме Серёдка (ULOR)';
 const TITLE = { flight: 'Полёт', week: 'Неделя', map: 'Карта ветра', reports: 'Сводки', fleet: 'Парк' };
 const OLD = { now: 'flight', forecast: 'flight', water: 'flight', settings: 'fleet' };
 const view = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : OLD[h] || 'flight'; };
@@ -68,18 +70,20 @@ function allDays(a = ac(), water = isWater()) {
 
 // ---------- экран «Полёт» ----------
 const emptyHtml = () => `<div class="empty">${icon('wifi-slash')}<b>Прогноз не загрузился</b><p class="note">Проверьте интернет и повторите. После первой загрузки прогноз сохранится в телефоне и будет открываться без связи.</p><button class="btn main" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
-const skel = '<div class="sk" style="height:104px"></div><div class="sk" style="height:120px"></div><div class="sk" style="height:128px"></div><div class="sk" style="height:200px"></div>';
+const skel = '<div class="sks"><div class="sk"></div><div class="sk big"></div><div class="sk"></div></div>';
 
 function vFlight() {
   if (!X.F) return loading ? null : emptyHtml();
-  const amph = !!ac().water;
-  return `<h1 class="sr">Полёт</h1><div class="ctl${amph ? '' : ' solo'}">
-      <div><label class="sr" for="sel">Аппарат</label><select id="sel">${S.aircraft.map((x, i) => `<option value="${i}" ${i === S.sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
-      ${amph ? `<div class="seg" role="group" aria-label="Откуда летим"><button type="button" data-mode="field" aria-pressed="${!isWater()}">Поле</button><button type="button" data-mode="water" aria-pressed="${isWater()}">Вода</button></div>` : ''}
-      <div><label class="sr" for="dur">Длительность полёта</label><select id="dur">${[1, 2, 3, 4].map(h => `<option value="${h}" ${h === S.dur ? 'selected' : ''}>Полёт ${h} ч</option>`).join('')}</select></div>
+  return `<h2 class="sr">Полёт</h2><div class="fl">
+      <div class="ctl"><div><label class="sr" for="sel">Аппарат</label><select id="sel">${S.aircraft.map((x, i) => `<option value="${i}" ${i === S.sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+        <div><label class="sr" for="dur">Длительность полёта</label><select id="dur">${[1, 2, 3, 4].map(h => `<option value="${h}" ${h === S.dur ? 'selected' : ''}>Полёт ${h} ч</option>`).join('')}</select></div></div>
+      <div id="p-vd"></div>
+      <section class="dial" id="p-wd" aria-label="Полоса и ветер"></section>
+      <section id="p-ln" aria-label="Часы дня"></section>
+      <div id="p-ft"></div>
     </div>
-    <div class="duo"><div id="p-vd"></div><div id="p-ln"></div></div>
-    <div class="tri"><section class="sec" id="p-wd" aria-label="Ветер"></section><section class="sec" id="p-lm" aria-label="Запас до лимитов"></section><section class="sec" id="p-up" aria-label="Ветер по высотам и условия"></section></div>
+    <div class="pair"><section class="sec" id="p-lm" aria-label="Запас до лимитов"></section><section class="sec" id="p-up" aria-label="Ветер по высотам"></section></div>
+    <section class="sec" id="p-air" aria-label="Воздух и земля"></section>
     <p class="note foot">Прогноз модели Open-Meteo, а не замер на поле. Решение о вылете принимает командир.</p>`;
 }
 // Время идёт: выбранный час мог наступить, а «завтра» стать «сегодня»
@@ -112,55 +116,67 @@ function parts() {
     : nx ? `<button type="button" data-go="${nx.a}">${icon('clock')}<span>${live ? 'Ближайшее' : 'Следующее'} окно: ${low1(C.dayName(nx.a, n))}, ${C.runTxt(nx)}</span>${icon('caret-right')}</button>`
     : `<div class="nx">${icon('clock')}<span>${live ? `За ${ds.length} дней` : 'Дальше'} нет окна на ${S.dur} ч</span></div>`;
   const why = v.lvl === 0 ? `всё в пределах лимитов, посадка в ${hhmm(r.end)}` : v.why.slice(0, 3).join('; ');
-  $('#p-vd').innerHTML = `<div class="vd bleed l${v.lvl}"><b>${icon(VI[v.lvl])}${LBL[v.lvl]}</b><p>${esc(up1(why))}</p>${line}</div>${factLine(v, live)}`;
+  $('#p-vd').innerHTML = `<div class="vd bleed l${v.lvl}"><b>${icon(VI[v.lvl])}${LBL[v.lvl]}</b><p>${esc(up1(why))}</p>${line}</div>`;
+  const fact = factLine(v, live), first = fact.includes(' worse'); $('#p-ft').innerHTML = fact; $('#p-ft').classList.toggle('first', first);
+  const seg = ac().water ? `<div class="seg" role="group" aria-label="Откуда летим"><button type="button" data-mode="field" aria-pressed="${!water}">Поле</button><button type="button" data-mode="water" aria-pressed="${water}">Вода</button></div>` : '';
   if (!w || !ok(w.spd) || !ok(w.dir) || !ok(w.gust)) {
-    $('#p-wd').innerHTML = '<h2>Ветер</h2><p class="note">На это время данных нет. Обновите прогноз при связи.</p>'; $('#p-lm').innerHTML = $('#p-up').innerHTML = ''; return;
+    $('#p-wd').innerHTML = `<div class="no">${icon('wind')}<b>Нет данных о ветре</b><p>На это время прогноза нет. Обновите его при связи.</p></div><div class="dl-f">${seg}</div>`; $('#p-lm').innerHTML = $('#p-up').innerHTML = $('#p-air').innerHTML = ''; return;
   }
   // ветер
   const e = water ? null : C.bestEnd(S, w.dir, w.spd), mk = (water ? w.dir : e.hdg) - S.decl;
-  $('#p-wd').innerHTML = `<h2 class="sr">Ветер</h2><div class="wd">${scheme(w, e)}
-      <div><div class="sp">${r1(w.spd)} <small>м/с</small></div>
-        <ul><li>порывы до <b>${r1(w.gust)}</b></li><li>дует с <b>${pad3(w.dir)}° ${compass(w.dir)}</b></li>
-        ${water ? `<li>против ветра МК <b>${pad3(mk)}°</b></li>` : `<li><b>ВПП ${e.num}</b>, МК ${pad3(mk)}°</li><li>встречный <b>${r1(Math.abs(e.head))}</b></li>`}
-        ${w.man ? `<li class="man">ваш замер ${hhmm(w.man)}</li>` : ''}</ul></div></div>
-    ${water ? '' : xscale(e, w, ac())}
-    ${live && !water ? `<button class="lnk" type="button" id="own">${icon('pencil-simple')}${w.man ? 'Изменить или убрать замер' : 'Ввести свой замер ветра'}</button>` : ''}`;
+  $('#p-wd').innerHTML = `<div class="dl">${scheme(w, e)}
+      <div class="q q1"><span>Ветер</span><b class="sp">${r1(w.spd)}<small> м/с</small></b><span>порыв <strong>${r1(w.gust)}</strong></span></div>
+      <div class="q q2"><span>${water ? 'Посадка' : 'Взлёт'}</span><b>${water ? `МК ${pad3(mk)}°` : `ВПП ${e.num}`}</b><span>${water ? 'против ветра' : `МК ${pad3(mk)}°`}</span></div>
+      <div class="q q3"><b>${pad3(w.dir)}°</b><span>дует с ${compass(w.dir)}</span></div>
+      ${water ? '' : `<div class="q q4"><b>${r1(Math.abs(e.head))}</b><span>встречный, м/с</span></div>`}</div>
+    ${water ? '' : `${xscale(e, w, ac())}<p class="hint">Кольцо: направления, где боковой в лимите при ветре этой силы</p>`}
+    <div class="dl-f">${seg}
+      ${live && !water ? `<button class="lnk" type="button" id="own">${icon('pencil-simple')}${w.man ? `Ваш замер ${hhmm(w.man)}, изменить` : 'Ввести свой замер'}</button>` : ''}</div>`;
   // лимиты
-  $('#p-lm').innerHTML = `<h2>Запас до лимитов</h2><ul class="lm">${v.checks.filter(c => c.k !== 'cross').map(c => `<li class="l${c.lvl}"><span>${c.name}</span><b>${esc(c.text)}</b><div class="tr"><i style="transform:scaleX(${c.ratio == null ? 0 : Math.min(1, Math.max(0.02, c.ratio)).toFixed(3)})"></i></div><small>${esc(c.lim)}</small></li>`).join('')}</ul>${S.checked ? '' : `<a class="lnk" href="#fleet">${icon('pencil-simple')}Лимиты условные, сверьте с РЛЭ</a>`}`;
-  // высоты и условия
-  const rows = [...(w.up || []).map(x => [r0(x[0] / 10) * 10, x[1], x[2]]).reverse(), [10, w.spd, w.dir]];
+  $('#p-lm').innerHTML = `<h3>Запас до лимитов</h3><ul class="lm">${v.checks.filter(c => c.k !== 'cross').map(c => `<li class="l${c.lvl}"><span>${c.name}</span><b>${esc(c.text)}</b><div class="tr"><i style="transform:scaleX(${c.ratio == null ? 0 : Math.min(1, Math.max(0.02, c.ratio)).toFixed(3)})"></i></div><small>${esc(c.lim)}</small></li>`).join('')}</ul>${S.checked ? '' : `<a class="lnk" href="#fleet">${icon('pencil-simple')}Лимиты условные, сверьте с РЛЭ</a>`}`;
+  // высоты
+  const rows = [...(w.up || []).map(x => [r0(x[0] / 10) * 10, x[1], x[2]]).reverse(), [10, w.spd, w.dir]], top = Math.max(12, ...rows.map(x => x[1]));
+  $('#p-up').innerHTML = `<h3>Ветер по высотам</h3><table class="up"><thead class="sr"><tr><th>Высота</th><th>Куда дует</th><th>Откуда</th><th>Сила</th><th>Скорость</th></tr></thead><tbody>${rows.map(([h, s, d]) => `<tr><th scope="row">${h} м</th><td><span class="dir" style="transform:rotate(${r0(d) + 180}deg)">${icon('arrow-up')}</span></td><td>${pad3(d)}° ${compass(d)}</td><td aria-hidden="true"><i style="transform:scaleX(${(s / top).toFixed(3)})"></i></td><td>${r1(s)} м/с</td></tr>`).join('')}</tbody></table>`;
+  // условия
   const ci = C.carb(w.T, w.rh), pq = ok(w.sp) && ok(w.T) ? C.pAt(w.sp, w.T, src().elevation ?? S.elev, S.elev) : null, da = C.densityAlt(pq, w.T), L = r.L, g = water || !live ? null : C.ground(X.F, n);
   const deg = t => ok(t) ? `${r1(t)}°` : 'нет данных';
   const kv = [
-    ['Погода', C.WMO(w.code)],
+    ['Погода', C.WMO(w.code), ok(w.pp) ? `вероятность осадков ${w.pp}%` : ''],
     ['Температура', deg(w.T), `точка росы ${deg(w.Td)}`],
-    ['Обледенение карбюратора', ci == null ? 'нет данных' : ['риск низкий', 'риск средний', 'риск высокий'][ci], '', ci || 0],
+    ['Обледенение карбюратора', ci == null ? 'нет данных' : ['риск низкий', 'риск средний', 'риск высокий'][ci], ok(w.rh) ? `влажность ${r0(w.rh)}%` : '', ci || 0],
     ['Давление по модели', ok(w.p) ? `QNH ${r0(w.p)} гПа` : 'нет данных', water || pq == null ? '' : `QFE ${r0(C.mmHg(pq))} мм на высоте ${r0(S.elev)} м`],
-    water || da == null ? null : ['Плотностная высота', `${C.round10(da)} м`],
+    water || da == null ? null : ['Плотностная высота', `${C.round10(da)} м`, 'для взлётной дистанции'],
     L ? ['Восход и закат', `${hhmm(L.rise)} и ${hhmm(L.set)}`, live && n < L.set && n > L.rise ? `до заката ${C.dur(L.set - n)}` : ''] : null,
-    ok(w.pp) ? ['Вероятность осадков', `${w.pp}%`] : null,
     g ? ['Грунт', g.snow >= 0.01 ? `снег ${r0(g.snow * 100)} см` : g.sum >= 5 ? 'сырой' : g.sum >= 1 ? 'влажный' : 'сухой', `осадки за 48 ч ${r1(g.sum)} мм${ok(g.soil) ? `, почва ${r1(g.soil)}°` : ''}`] : null,
   ].filter(Boolean);
-  $('#p-up').innerHTML = `<h2>Ветер по высотам</h2><table><thead class="sr"><tr><th>Высота</th><th>Куда дует</th><th>Откуда</th><th>Скорость</th></tr></thead><tbody>${rows.map(([h, s, d]) => `<tr><th scope="row">${h} м</th><td><span class="dir" style="transform:rotate(${r0(d) + 180}deg)">${icon('arrow-up')}</span></td><td>${pad3(d)}° ${compass(d)}</td><td>${r1(s)} м/с</td></tr>`).join('')}</tbody></table>
-    <h2 class="gap">Воздух и земля</h2><dl class="kv">${kv.map(([k, b, s, l]) => `<div class="l${l || 0}"><dt>${k}</dt><dd>${esc(b)}${s ? `<small>${esc(s)}</small>` : ''}</dd></div>`).join('')}</dl>`;
+  $('#p-air').innerHTML = `<h3>Воздух и земля</h3><dl class="air">${kv.map(([k, b, s, l]) => `<div class="l${l || 0}"><dt>${k}</dt><dd>${esc(b)}${s ? `<small>${esc(s)}</small>` : ''}</dd></div>`).join('')}</dl>`;
 }
 
-// Схема: курс взлёта всегда вверх, ветер показан относительно лётчика
+// Прибор: курс взлёта всегда вверх, ветер показан относительно лётчика.
+// Внешнее кольцо: при каких направлениях ветер этой же силы остаётся в лимите по боковому.
 function scheme(w, e) {
-  const H = e ? e.hdg : w.dir, P = (d, r) => { const a = (d - H) * Math.PI / 180; return [100 + r * Math.sin(a), 100 - r * Math.cos(a)]; };
-  const ticks = Array.from({ length: 36 }, (_, i) => i % 9 ? `<path d="M100 5v${i % 3 ? 5 : 9}" transform="rotate(${i * 10 - H} 100 100)"/>` : '').join('');
-  const card = [['С', 0], ['В', 90], ['Ю', 180], ['З', 270]].map(([t, d]) => { const [x, y] = P(d, 88); return `<text x="${x.toFixed(1)}" y="${(y + 5).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="${d ? 500 : 800}" fill="var(--${d ? 'mute' : 'ink'})">${t}</text>`; }).join('');
-  const other = e ? S.runways.filter(r => r !== e.rw).map(r => `<rect x="91" y="42" width="18" height="116" rx="2" fill="var(--c3)" transform="rotate(${r.hdg - H} 100 100)"/>`).join('') : '';
-  const num = (t, rot) => `<text x="100" y="147" text-anchor="middle" font-size="15" font-weight="800" fill="#fff"${rot ? ' transform="rotate(180 100 100)"' : ''}>${t}</text>`;
-  const strip = e ? `${other}<rect x="83" y="34" width="34" height="132" rx="2" fill="var(--asph)"/><path d="M100 72v58" stroke="#fff" stroke-width="2.5" stroke-dasharray="10 8"/>
-      <path d="M88 162v-9M93 162v-9M98 162v-9M102 162v-9M107 162v-9M112 162v-9M88 38v9M93 38v9M98 38v9M102 38v9M107 38v9M112 38v9" stroke="#fff" stroke-width="2"/>${num(e.num)}${num(C.magNum(e.hdg + 180, S.decl), true)}`
-    : '<path d="M62 116c13-9 25 9 38 0s25 9 38 0M62 134c13-9 25 9 38 0s25 9 38 0" fill="none" stroke="var(--brand)" stroke-width="4" stroke-linecap="round"/>';
-  const ar = w.spd < 0.3 ? '' : `<g transform="rotate(${w.dir - H} 100 100)"><path d="M100 20v30" stroke="var(--bg)" stroke-width="14" stroke-linecap="round"/><path d="M82 46l18 26 18-26z" fill="var(--wind)" stroke="var(--bg)" stroke-width="3"/><path d="M100 20v30" stroke="var(--wind)" stroke-width="8" stroke-linecap="round"/></g>`;
-  return `<svg class="sch" viewBox="0 0 200 200" role="img" aria-label="${e ? `Взлёт с ВПП ${e.num}, курс вверх.` : 'Посадка на воду против ветра, курс вверх.'} Ветер ${r0(w.dir)} градусов, ${r1(w.spd)} метра в секунду"><circle cx="100" cy="100" r="97" fill="var(--band)"/><g stroke="var(--mute)" stroke-width="1.5">${ticks}</g>${card}${strip}${ar}</svg>`;
+  const H = e ? e.hdg : w.dir, P = (d, r) => { const z = (d - H) * Math.PI / 180; return [200 + r * Math.sin(z), 200 - r * Math.cos(z)].map(v => v.toFixed(1)); };
+  const arc = (from, to, r) => to - from >= 360 ? `M200 ${200 - r}a${r} ${r} 0 1 1-.01 0` : `M${P(from, r)}A${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${P(to, r)}`;
+  const ring = e ? C.crossRing(S, ac(), w.spd, w.gust, w.dir).map(([f, t, l]) => `<path d="${arc(f, t, 191)}" stroke="var(--c${l})"/>`).join('') : '';
+  const ticks = Array.from({ length: 72 }, (_, i) => `<path d="M200 ${i % 2 ? 24 : 22}v${i % 6 ? i % 2 ? 6 : 11 : 16}" transform="rotate(${i * 5 - H} 200 200)"/>`).join('');
+  const card = { 0: 'С', 90: 'В', 180: 'Ю', 270: 'З' };
+  const calm = w.spd < 0.3, off = d => Math.abs((d - w.dir + 540) % 360 - 180);
+  const marks = Array.from({ length: 12 }, (_, i) => { const d = i * 30, [x, y] = P(d, 146), c = card[d]; return !calm && off(d) < 15 ? '' : `<text x="${x}" y="${+y + (c ? 9 : 6)}" text-anchor="middle" class="${c ? 'cd' : 'dg'}">${c || d / 10}</text>`; }).join('');
+  const flow = [-96, -48, 48, 96].map(x => `<path d="M${200 + x} 52V348M${193 + x} 214l7 8 7-8M${193 + x} 134l7 8 7-8M${193 + x} 294l7 8 7-8"/>`).join('');
+  const other = e ? S.runways.filter(r => r !== e.rw).map(r => `<rect x="182" y="96" width="36" height="208" rx="2" fill="#7d93ad" opacity=".55" transform="rotate(${r.hdg - H} 200 200)"/>`).join('') : '';
+  const keys = y => [-22, -15, -8, 8, 15, 22].map(x => `M${200 + x} ${y}v20`).join('');
+  const strip = e ? `${other}<rect x="168" y="72" width="64" height="256" rx="2" class="rw"/><path d="M173 74v252M227 74v252" class="eg"/><path d="M200 148v112" class="cl"/><path d="${keys(80)}${keys(300)}" class="ky"/>
+      <text x="200" y="294" text-anchor="middle" class="nm">${e.num}</text><text x="200" y="294" text-anchor="middle" class="nm" transform="rotate(180 200 200)">${C.magNum(e.hdg + 180, S.decl)}</text>`
+    : `<g class="wv">${[104, 152, 248, 296].map(y => `<path d="M${200 - Math.sqrt(118 ** 2 - (y - 200) ** 2)} ${y}${'q12-10 24 0t24 0'.repeat(Math.floor(Math.sqrt(118 ** 2 - (y - 200) ** 2) / 24))}"/>`).join('')}</g>`;
+  const z = (w.dir - H) * Math.PI / 180, sn = Math.abs(Math.sin(z)), need = e ? Math.min(134, Math.max(36, 34 + 22 * Math.abs(Math.cos(z))) / Math.max(sn, 0.01)) : 0;
+  const tip = Math.max(need, 174 - Math.min(1, 0.5 + w.spd / 22) * 112), plane = '<use href="vendor/icons.svg#airplane-f" x="176" y="202" width="48" height="48" class="pn"/>';
+  const wind = calm ? '' : `<g transform="rotate(${w.dir - H} 200 200)"><g class="fw">${flow}</g></g>`;
+  const ar = calm ? '' : `<g transform="rotate(${w.dir - H} 200 200)"><path class="ar" d="M192 26h16V${(172 - tip).toFixed(1)}h14L200 ${(200 - tip).toFixed(1)}L178 ${(172 - tip).toFixed(1)}h14z"/></g>`;
+  return `<svg class="sch" viewBox="0 0 400 400" role="img" aria-label="${e ? `Взлёт с ВПП ${e.num}, курс вверх.` : 'Посадка на воду против ветра, курс вверх.'} Ветер ${r0(w.dir)} градусов, ${r1(w.spd)} метра в секунду, порывы ${r1(w.gust)}"><circle cx="200" cy="200" r="${e ? 181 : 196}" class="fc"/><g class="rg">${ring}</g>${wind}<g class="tk">${ticks}</g>${marks}${strip}${plane}${ar}</svg>`;
 }
 // Шкала бокового: ноль посередине, сторона показывает, откуда дует
 function xscale(e, w, a) {
-  const sg = e.cross >= 0 ? 1 : -1, cx = w.spd * e.k, cg = w.gust * e.k, p = v => (50 + sg * Math.min(v / (a.cross * 1.4) * 50, 48)).toFixed(1), side = cg < 0.5 ? '' : sg > 0 ? ' справа' : ' слева';
+  const sg = e.side, cx = w.spd * e.k, cg = w.gust * e.k, p = v => (50 + sg * Math.min(v / (a.cross * 1.4) * 50, 48)).toFixed(1), side = cg < 0.5 ? '' : sg > 0 ? ' справа' : ' слева';
   return `<div class="xs"><div class="xs-h"><span>Боковой${side}</span><span><b>${r1(cx)}</b>, порывом <b>${r1(cg)}</b> м/с</span></div>
     <div class="xs-t" role="img" aria-label="Боковой ветер${side} ${r1(cx)}, в порыве ${r1(cg)} при лимите ${lim(a.cross)} метров в секунду"><i class="g" style="left:${p(cg)}%"></i><i style="left:${p(cx)}%"></i></div>
     <div class="xs-l" aria-hidden="true"><span style="left:14.3%">${lim(a.cross)} слева</span><span style="left:50%">0</span><span style="left:85.7%">${lim(a.cross)} справа</span></div></div>`;
@@ -214,7 +230,7 @@ function vWeek() {
     return `<button class="wk" type="button" data-wk="${i}"><span class="d">${name}</span><span class="w l${l}">${txt}</span>${bars(d, L)}
       <span class="m"><span>${icon(C.WMO_ICON(w.code))}${C.WMO(w.code)}</span>${d.T ? `<span>${span(d.T)}°</span>` : ''}${d.gust ? `<span>порывы ${span(d.gust)} м/с</span>` : ''}${models}</span></button>`;
   };
-  return `<h1 class="page-h">Неделя</h1><p class="note">${esc(ac().name)}, ${isWater() ? 'на воде' : 'с аэродрома'}, полёт ${S.dur} ч</p>
+  return `<h2 class="page-h">Неделя</h2><p class="note">${esc(ac().name)}, ${isWater() ? 'на воде' : 'с аэродрома'}, полёт ${S.dur} ч</p>
     <div class="best bleed">${old > 86400 ? `<b>Прогноз устарел</b><span class="note">Ему ${C.dur(old)}. Окна появятся, когда вернётся связь.</span>` : b ? `<span>Лучшее окно</span><b>${C.dayName(b.a, n)}, ${C.runTxt(b)}</b><span class="note">${C.dur(b.b - b.a)} подряд в пределах лимитов</span>`
       : nb ? `<span>Чистых окон нет. Ближе всего к лимитам:</span><b>${C.dayName(nb.a, n)}, ${C.runTxt(nb)}</b>` : `<b>Окон нет</b><span class="note">За ${ds.length} дней ни одного промежутка на ${S.dur} ч, даже на грани.</span>`}</div>
     <div class="sec">${ds.map(row).join('')}</div>
@@ -226,7 +242,7 @@ function vWeek() {
 function metar(icao) { const m = X.MET[icao]; return m ? C.parseMetar(m.raw, now()) : null; }
 function vReports() {
   const n = now();
-  if (!Object.keys(X.MET).length && !X.TAF.length) return loading ? null : `<h1 class="page-h">Сводки</h1><div class="empty">${icon('broadcast')}<b>Сводки не загрузились</b><button class="btn main" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
+  if (!Object.keys(X.MET).length && !X.TAF.length) return loading ? null : `<h2 class="page-h">Сводки</h2><div class="empty">${icon('broadcast')}<b>Сводки не загрузились</b><button class="btn main" type="button" data-retry>${icon('arrow-clockwise')}Повторить</button></div>`;
   const one = s => {
     const m = metar(s.icao), t = X.TAF.find(x => x.icaoId === s.icao), old = m && n - m.t > 5400, dead = t && t.validTimeTo < n;
     const kv = m ? [['Ветер', C.windTxt(m)], ['Видимость', C.visTxt(m.vis)], m.wx.length ? ['Явления', m.wx.join(', ')] : null, ['Облачность', C.cloudsTxt(m)],
@@ -236,7 +252,7 @@ function vReports() {
       ${t && !dead ? `<div class="taf"><h3>Прогноз TAF <small>до ${hhmm(t.validTimeTo)}, ${low1(C.dayName(t.validTimeTo, n))}</small></h3><ol>${C.decodeTaf(t).filter(x => x.b > n).map(x => `<li><b>${hhmm(x.a)}-${hhmm(x.b)}${C.dayKey(x.b - 60) !== C.dayKey(x.a) ? '<small>следующего дня</small>' : ''}</b><span>${esc(x.text)}<small>${esc(x.kind)}</small></span></li>`).join('')}</ol><p class="raw">${esc(t.rawTAF)}</p></div>`
         : dead ? '<p class="note gap-s">Последний TAF уже истёк, новый ещё не пришёл.</p>' : ''}</section>`;
   };
-  return `<h1 class="page-h">Сводки</h1><p class="note">Фактическая погода соседних аэродромов. METAR выходит каждые 30 минут и приходит напрямую. TAF обновляется с задержкой до нескольких часов.</p><div class="sts">${C.STATIONS.map(one).join('')}</div>`;
+  return `<h2 class="page-h">Сводки</h2><p class="note">Фактическая погода соседних аэродромов. METAR выходит каждые 30 минут и приходит напрямую. TAF обновляется с задержкой до нескольких часов.</p><div class="sts">${C.STATIONS.map(one).join('')}</div>`;
 }
 
 // ---------- экран «Парк» ----------
@@ -251,7 +267,7 @@ function vFleet() {
       <div class="btns"><button class="btn main" type="button" data-use="${i}">${icon('airplane-takeoff')}Открыть полёт</button><button class="btn bad" type="button" data-delac="${i}" ${S.aircraft.length < 2 ? 'disabled' : ''}>${icon('trash')}Удалить</button></div></div></details>`;
   };
   const strip = (r, i) => `<div class="grp" data-rw="${i}"><div class="two">${name(`rn${i}`, r.name, `Полоса ${C.rwyName(r.hdg, S.decl)}`)}${fld(`rh${i}`, 'hdg', r0(r.hdg), 'Курс истинный, °')}</div>${S.runways.length > 1 ? `<button class="lnk" type="button" data-delrw="${i}">${icon('trash')}Удалить полосу ${esc(r.name)}</button>` : ''}</div>`;
-  return `<h1 class="page-h">Парк</h1><p class="note">Можно ли каждому аппарату вылететь с аэродрома сейчас на ${S.dur} ч, и его лимиты.</p>
+  return `<h2 class="page-h">Парк</h2><p class="note">Можно ли каждому аппарату вылететь с аэродрома сейчас на ${S.dur} ч, и его лимиты.</p>
     ${S.checked ? '' : `<div class="warnb bleed"><span><b>Лимиты в списке условные.</b> Откройте каждый аппарат, впишите цифры из РЛЭ и подтвердите.</span><button class="btn" type="button" id="checked">${icon('check')}Лимиты сверены</button></div>`}
     <div class="cols2"><section class="sec" aria-label="Аппараты">${S.aircraft.map(craft).join('')}<button class="btn gap-s" type="button" id="addac">${icon('plus')}Добавить аппарат</button></section>
     <div><section class="sec"><h2>Полосы</h2><div class="grp">${S.runways.map(strip).join('')}<div class="btns"><button class="btn" type="button" id="addrw">${icon('plus')}Добавить полосу</button></div><p class="note">Курс указывают по карте, номер полосы приложение считает само с учётом склонения.</p></div></section>
@@ -264,7 +280,7 @@ function vFleet() {
 // ---------- карта ----------
 const map = createMap({
   grid: () => X.G, now, icon, esc, aircraft: () => ac().name + (isWater() ? ', вода' : ''), runway: () => S.runways[0].hdg, limit: gustLim,
-  cellLevel: t => allDays().find(x => x.k === C.dayKey(t))?.cells[C.hourOf(t)]?.v.lvl ?? 4,
+  cellLevel: t => assess(ac(), { start: t > now() ? t : null }).v.lvl, // тот же расчёт всего полёта, что и на «Полёте»
 });
 
 // ---------- рендер ----------
@@ -279,13 +295,14 @@ function render() {
     a.querySelector('use').setAttribute('href', `vendor/icons.svg#${a.dataset.i}${on ? '-f' : ''}`);
   });
   if (h != null) { el.innerHTML = h; AFTER[v]?.(); } else if (!el.innerHTML.trim()) el.innerHTML = skel;
-  document.title = `${TITLE[v]}, Серёдка`; shown = v; status();
+  document.title = v === 'flight' ? 'Погода на аэродроме Серёдка (ULOR), Псков: ветер, лётные окна, METAR' : `${TITLE[v]}: ${NAME}`; document.body.dataset.v = v; shown = v; status();
 }
 // Тихое обновление не трогает экран, где человек печатает, водит пальцем или смотрит карту
 function refresh() {
   const v = view(), id = document.activeElement?.id;
   if (v !== shown) return render();
-  if (v === 'fleet' && (openAc.size || $('#v-fleet').contains(document.activeElement)) || v === 'map' && $('#mapw')) return status();
+  if (v === 'fleet' && (openAc.size || $('#v-fleet').contains(document.activeElement))) return status();
+  if (v === 'map' && $('#mapw')) { if (map.update()) return status(); map.leave(); return render(); }
   if (v === 'flight' && $('#p-vd')) { if (!dragging) { aFlight(); if (id === 'hr' || id === 'own') focus('#' + id); } return status(); }
   const wk = document.activeElement?.dataset?.wk; render(); if (wk != null) focus(`[data-wk="${wk}"]`);
 }
@@ -312,7 +329,7 @@ const BTN = {
   addac: () => { const i = S.aircraft.push({ name: 'Новый аппарат', cross: 6, wind: 12 }) - 1; S.checked = false; openAc.add(i); save(); render(); $(`#n${i}`)?.select(); },
   addrw: () => { const i = S.runways.push({ name: 'Грунт', hdg: 20 }) - 1; save(); render(); $(`#rn${i}`)?.select(); },
   reset: () => { const old = S; S = C.fixSettings(null); openAc.clear(); save(); theme(); render(); toast('Настройки сброшены', () => { S = old; save(); theme(); render(); }); },
-  install: () => { installEvt?.prompt(); installEvt = null; render(); },
+  install: () => { installEvt?.prompt(); installEvt = null; render(); offer(); }, install2: () => BTN.install(),
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
@@ -348,7 +365,11 @@ document.addEventListener('change', e => {
   setTimeout(() => { const id = document.activeElement?.id; render(); if (id) focus('#' + CSS.escape(id)); }, 0);
 });
 window.addEventListener('hashchange', () => { if (location.hash === '#water' && ac().water) mode = 'water'; render(); scrollTo(0, 0); focus('#main'); });
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; offer(); });
+window.addEventListener('appinstalled', () => { installEvt = null; offer(); });
+const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone;
+function offer() { $('#install2').hidden = !installEvt; $('#get').hidden = !!standalone; }
+if (standalone) navigator.storage?.persist?.().catch(() => {}); // чтобы телефон не стёр лимиты и прогноз
 
 // ---------- свой замер ветра ----------
 function ownWind() {
@@ -425,7 +446,8 @@ function server(d) { // данные, собранные на GitHub: TAF и р�
     const t = Date.parse(d.at?.[n]), x = d.forecast?.[n];
     if (hours(x) && t > (X.at[k] || 0)) { X[k] = x; X.at[k] = t; }
   }
-  if (d.grid && !X.G) X.G = d.grid;
+  const gt = Date.parse(d.at?.grid ?? d.updated) || 0;
+  if (goodGrid(d.grid) && (!X.G || gt > (X.at.G || 0) || X.G.time.at(-1) <= now())) { X.G = d.grid; X.at.G = gt; }
 }
 const tried = {};
 async function run(k, force) {
@@ -454,4 +476,4 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('Вышла новая версия', () => location.reload(), 'Открыть'); });
 }
 if (location.hash === '#water' && ac().water) mode = 'water';
-theme(); const first = load(); render(); first.catch(() => {});
+theme(); offer(); const first = load(); render(); first.catch(() => {});

@@ -20,8 +20,8 @@ const CURRENT = [
   'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
 ].join(',');
 
-// Сетка 5×5 точек на квадрат 20×20 км вокруг аэродрома и озера (для вкладки «Карта»)
-const BOX = { N: 58.17793, S: 57.99807, W: 28.00006, E: 28.33994 };
+// Сетка 5×5 точек на квадрат 36×36 км вокруг аэродрома и озера, та же, что в map.js
+const BOX = { N: 58.25187, S: 57.92813, W: 27.8641, E: 28.4759 };
 const GN = 5, WV = 'wind_speed_10m,wind_direction_10m,wind_gusts_10m';
 const gridPts = [];
 for (let i = 0; i < GN; i++) for (let j = 0; j < GN; j++)
@@ -30,7 +30,7 @@ const gridUrl = () => `https://api.open-meteo.com/v1/forecast?latitude=${gridPts
   `&current=${WV}&hourly=${WV}&forecast_days=3&wind_speed_unit=ms&timezone=Europe%2FMoscow&timeformat=unixtime`;
 // компактный вид: s/d/g[точка][час], cur.s/d/g[точка]
 const packGrid = arr => ({
-  time: arr[0].hourly.time,
+  box: 36, time: arr[0].hourly.time,
   s: arr.map(a => a.hourly.wind_speed_10m), d: arr.map(a => a.hourly.wind_direction_10m), g: arr.map(a => a.hourly.wind_gusts_10m),
   cur: { t: arr[0].current.time, s: arr.map(a => a.current.wind_speed_10m), d: arr.map(a => a.current.wind_direction_10m), g: arr.map(a => a.current.wind_gusts_10m) },
 });

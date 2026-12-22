@@ -1,8 +1,8 @@
 // Хранит только саму программу. Прогноз приложение сохраняет само вместе со временем получения,
 // поэтому старые данные не могут выглядеть свежими.
-const CACHE = 'seredka-v5';
+const CACHE = 'seredka-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'map.js', 'manifest.webmanifest', 'icons/icon-192.png', 'vendor/icons.svg',
-  'vendor/fonts/golos-text-cyrillic-wght-normal.woff2', 'vendor/fonts/golos-text-latin-wght-normal.woff2', 'img/map-20km-sm.webp', 'img/map-20km.webp'];
+  'vendor/fonts/golos-text-cyrillic-wght-normal.woff2', 'vendor/fonts/golos-text-latin-wght-normal.woff2', 'vendor/fonts/sofia-xc-cyrillic.woff2', 'vendor/fonts/sofia-xc-latin.woff2', 'img/map-36km-sm.webp', 'img/map-36km.webp'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

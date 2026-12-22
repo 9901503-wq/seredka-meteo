@@ -167,3 +167,30 @@ test('гроза начинается ровно на закате: окна в�
     assert.equal(C.flight(m(bad), AC, S, { start: T(15), now: T(14) }).v.lvl, bad ? 2 : 0);
   }
 });
+
+test('кольцо под стрелкой совпадает с оценкой и при дробном направлении', () => {
+  const S = C.fixSettings(null), ac = { cross: 6, wind: 30 };
+  for (let dir = 0.4; dir < 360; dir += 0.7) {
+    const ring = C.crossRing(S, ac, 3, 11, dir), k = C.bestEnd(S, dir, 3).k;
+    assert.equal(ring.find(r => dir >= r[0] && dir < r[1])[2], C.crossLvl(6, 3 * k, 11 * k), `${dir}°`);
+  }
+});
+
+test('сторона порыва верна и при штиле', () => {
+  const S = { decl: 0, runways: [{ name: 'ВПП', hdg: 20 }] };
+  assert.equal(C.bestEnd(S, 290, 0).side, -1);
+  assert.equal(C.bestEnd(S, 60, 0).side, 1);
+  assert.equal(C.bestEnd(S, 290, 5).side, Math.sign(C.bestEnd(S, 290, 5).cross));
+});
+
+test('кольцо прибора совпадает с оценкой бокового в каждом градусе', () => {
+  const S = C.fixSettings(null), ac = { cross: 5, wind: 30 };
+  for (const [spd, gust] of [[3, 5], [5, 6.5], [7, 9.5], [9, 9], [6, 4]]) {
+    const ring = C.crossRing(S, ac, spd, gust);
+    assert.equal(ring[0][0], -0.5); assert.equal(ring.at(-1)[1], 359.5);
+    for (let d = 0; d < 360; d++) {
+      const k = C.bestEnd(S, d, spd).k, want = C.crossLvl(ac.cross, spd * k, Math.max(spd, gust) * k);
+      assert.equal(ring.find(r => d >= r[0] && d < r[1])[2], want, `${d}° при ${spd}/${gust}`);
+    }
+  }
+});

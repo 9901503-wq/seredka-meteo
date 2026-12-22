@@ -1,7 +1,8 @@
 {
+  "id": "/seredka-meteo/",
   "name": "Метео Серёдка, ULOR",
   "short_name": "Метео ULOR",
-  "description": "Погода для полётов с аэродрома Серёдка",
+  "description": "Погода для полётов с аэродрома Серёдка в Псковской области: ветер и боковая составляющая по полосе, лётные окна на 7 дней, карта ветра, METAR и TAF Пскова, Тарту и Пулково.",
   "lang": "ru",
   "start_url": "./",
   "scope": "./",
@@ -12,15 +13,17 @@
     {
       "src": "icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
-      "src": "icons/icon-512.png",
+      "src": "icons/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -59,6 +62,44 @@
           "type": "image/png"
         }
       ]
+    }
+  ],
+  "dir": "ltr",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
+  "categories": [
+    "weather",
+    "navigation",
+    "utilities"
+  ],
+  "launch_handler": {
+    "client_mode": "navigate-existing"
+  },
+  "prefer_related_applications": false,
+  "screenshots": [
+    {
+      "src": "img/screen-phone.png",
+      "sizes": "780x1688",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Можно ли лететь сейчас"
+    },
+    {
+      "src": "img/screen-map.png",
+      "sizes": "780x1688",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Карта ветра"
+    },
+    {
+      "src": "img/screen-wide.png",
+      "sizes": "1366x768",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Экран на ноутбуке"
     }
   ]
 }

@@ -66,10 +66,24 @@ export function bestEnd(S, dir, v) {
   let best = null;
   for (const r of S.runways) for (const h of [r.hdg, r.hdg + 180]) {
     const a = (dir - h) * Math.PI / 180;
-    const c = { rw: r, hdg: norm(h), head: v * Math.cos(a), cross: v * Math.sin(a), k: Math.abs(Math.sin(a)), num: magNum(h, S.decl) };
+    const c = { rw: r, hdg: norm(h), head: v * Math.cos(a), cross: v * Math.sin(a), k: Math.abs(Math.sin(a)), side: Math.sin(a) < 0 ? -1 : 1, num: magNum(h, S.decl) };
     if (!best || c.k < best.k - 1e-6 || (Math.abs(c.k - best.k) < 1e-6 && c.head > best.head)) best = c;
   }
   return best;
+}
+
+// Уровень бокового ветра: 0 в лимите, 1 близко или порыв выше, 2 выше лимита
+export const crossLvl = (lim, cx, cg) => cx > lim ? 2 : cg > lim || cx > lim * 0.75 ? 1 : 0;
+// Кольцо прибора: что будет с боковым, если ветер той же силы повернёт. Считается с шагом 1° от самого ветра
+// тем же правилом, что и оценка, поэтому цвет под стрелкой с ней совпадает. Возвращает дуги [от, до, уровень]
+export function crossRing(S, ac, spd, gust, dir = 0) {
+  const out = [], g = Math.max(spd, gust);
+  for (let i = 0; i < 360; i++) {
+    const d = dir + i;
+    const k = bestEnd(S, d, spd).k, l = crossLvl(ac.cross, spd * k, g * k), z = out.at(-1);
+    if (z && z[2] === l) z[1] = d + 0.5; else out.push([d - 0.5, d + 0.5, l]);
+  }
+  return out;
 }
 
 // ---------- атмосфера ----------
@@ -136,7 +150,7 @@ export function verdict(w, ac, S, { dark = false, water = false } = {}) {
   const lim = water ? (ac.water || ac.wind) : ac.wind;
   if (!water) {
     const e = bestEnd(S, w.dir, w.spd), cx = w.spd * e.k, cg = w.gust * e.k;
-    const l = cx > ac.cross ? 2 : cg > ac.cross || cx > ac.cross * 0.75 ? 1 : 0;
+    const l = crossLvl(ac.cross, cx, cg);
     add('cross', 'Боковой ветер', l, `${r1(cx)}, порывом ${r1(cg)} м/с`, `${r1(ac.cross).replace(',0', '')} м/с`, cg / ac.cross,
       cx > ac.cross ? `боковой ${r1(cx)} м/с при лимите ${r1(ac.cross).replace(',0', '')}` : cg > ac.cross ? `боковой в порыве ${r1(cg)} м/с` : `боковой ${r1(cx)} м/с, близко к лимиту`);
   }

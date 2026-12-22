@@ -3,8 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Полёт, Серёдка</title>
-<meta name="description" content="Погода для полётов с аэродрома Серёдка (ULOR): оценка вылета, лётные окна на неделю, карта ветра, METAR и TAF">
+<title>Погода на аэродроме Серёдка (ULOR), Псков: ветер, лётные окна, METAR</title>
+<meta name="description" content="Погода для полётов с аэродрома Серёдка в Псковской области: ветер и боковая составляющая по полосе, лётные окна на 7 дней, карта ветра, METAR и TAF Пскова, Тарту и Пулково.">
+<link rel="canonical" href="https://9901503-wq.github.io/seredka-meteo/">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta property="og:type" content="website"><meta property="og:locale" content="ru_RU"><meta property="og:site_name" content="Метео Серёдка ULOR">
+<meta property="og:url" content="https://9901503-wq.github.io/seredka-meteo/"><meta property="og:title" content="Погода на аэродроме Серёдка (ULOR)"><meta property="og:description" content="Можно ли лететь сейчас, лётные окна на неделю, ветер по полосе и карта ветра.">
+<meta property="og:image" content="https://9901503-wq.github.io/seredka-meteo/img/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Прибор с полосой, ветром и оценкой полёта">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://9901503-wq.github.io/seredka-meteo/#site","url":"https://9901503-wq.github.io/seredka-meteo/","name":"Метео Серёдка ULOR","inLanguage":"ru"},{"@type":"WebApplication","@id":"https://9901503-wq.github.io/seredka-meteo/#app","url":"https://9901503-wq.github.io/seredka-meteo/","name":"Метео Серёдка ULOR","description":"Погода для полётов с аэродрома Серёдка в Псковской области: ветер и боковая составляющая по полосе, лётные окна на 7 дней, карта ветра, METAR и TAF Пскова, Тарту и Пулково.","applicationCategory":"WeatherApplication","operatingSystem":"Android, iOS, Windows, macOS","browserRequirements":"Нужен JavaScript","inLanguage":"ru","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"RUB"},"image":"https://9901503-wq.github.io/seredka-meteo/img/og.png","screenshot":["https://9901503-wq.github.io/seredka-meteo/img/screen-phone.png","https://9901503-wq.github.io/seredka-meteo/img/screen-wide.png"],"about":{"@id":"https://9901503-wq.github.io/seredka-meteo/#airport"}},{"@type":"Airport","@id":"https://9901503-wq.github.io/seredka-meteo/#airport","name":"Аэродром Серёдка","icaoCode":"ULOR","geo":{"@type":"GeoCoordinates","latitude":58.1416,"longitude":28.2037},"address":{"@type":"PostalAddress","addressCountry":"RU","addressRegion":"Псковская область","addressLocality":"Серёдка"}},{"@type":"FAQPage","@id":"https://9901503-wq.github.io/seredka-meteo/#faq","mainEntity":[{"@type":"Question","name":"Как определяется, можно ли лететь","acceptedAnswer":{"@type":"Answer","text":"Приложение проверяет весь полёт от вылета до посадки: боковой ветер и порывы сравнивает с лимитами выбранного аппарата, нижнюю облачность с 300 м, видимость с 5 км, осадки с 1 мм/ч, а время посадки с закатом. Итог равен худшему моменту. Гроза, туман, ледяные осадки, облачность ниже 150 м и видимость меньше 1,5 км дают «Не летаем»."}},{"@type":"Question","name":"Откуда берутся данные","acceptedAnswer":{"@type":"Answer","text":"Прогноз ветра и погоды даёт модель Open-Meteo, он обновляется каждые 10 минут. Фактическая погода приходит из сводок METAR, прогноз по аэродромам из TAF: Псков (ULOO), Тарту (EETU) и Пулково (ULLI). На самом аэродроме Серёдка метеостанции в приложении нет, поэтому можно ввести свой замер ветра."}},{"@type":"Question","name":"Что показывает прибор с полосой","acceptedAnswer":{"@type":"Answer","text":"Курс взлёта всегда направлен вверх, оранжевая стрелка показывает, откуда дует ветер относительно лётчика. Цветное кольцо по краю отвечает на вопрос «а если ветер повернёт»: в зелёных направлениях боковой при этой же силе остаётся в лимите, в красных выходит за него."}}]}]}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1420">
@@ -16,6 +23,9 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preload" href="vendor/fonts/golos-text-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="vendor/fonts/golos-text-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="vendor/fonts/sofia-xc-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="vendor/fonts/sofia-xc-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
 <link rel="modulepreload" href="core.js">
 <link rel="modulepreload" href="map.js">
 <link rel="stylesheet" href="style.css">
@@ -24,7 +34,7 @@
 <a class="skip" href="#main">К содержимому</a>
 <header class="top"><div class="top-in">
   <img src="icons/icon-192.png" alt="" width="32" height="32">
-  <div><strong>Серёдка ULOR</strong><p id="upd">Загрузка</p><span class="sr" id="sr" role="status"></span></div>
+  <div><h1>Серёдка ULOR<span class="sr">: погода на аэродроме</span></h1><p id="upd">Загрузка</p><span class="sr" id="sr" role="status"></span></div>
   <button class="ib" id="share" type="button" aria-label="Отправить сводку"><svg class="i" aria-hidden="true"><use href="vendor/icons.svg#share-network"/></svg></button>
   <button class="ib" id="refresh" type="button" aria-label="Обновить данные"><svg class="i" aria-hidden="true"><use href="vendor/icons.svg#arrow-clockwise"/></svg></button>
 </div></header>
@@ -41,6 +51,16 @@
   <div class="view" id="v-map" hidden></div>
   <div class="view" id="v-reports" hidden></div>
   <div class="view" id="v-fleet" hidden></div>
+  <section class="about" id="about">
+    <h2>Погода на аэродроме Серёдка (ULOR)</h2>
+    <p>Аэродром малой авиации в Псковской области, в 36 км к северу от Пскова, рядом с Псковским озером. Приложение отвечает на вопрос «можно ли лететь» для каждого самолёта и автожира, показывает ветер по полосе, посадку амфибии на воду и лётные окна на неделю.</p>
+    <div class="qa">
+      <details><summary>Как определяется, можно ли лететь<svg class="i" aria-hidden="true"><use href="vendor/icons.svg#caret-down"/></svg></summary><p>Приложение проверяет весь полёт от вылета до посадки: боковой ветер и порывы сравнивает с лимитами выбранного аппарата, нижнюю облачность с 300 м, видимость с 5 км, осадки с 1 мм/ч, а время посадки с закатом. Итог равен худшему моменту. Гроза, туман, ледяные осадки, облачность ниже 150 м и видимость меньше 1,5 км дают «Не летаем».</p></details>
+      <details><summary>Откуда берутся данные<svg class="i" aria-hidden="true"><use href="vendor/icons.svg#caret-down"/></svg></summary><p>Прогноз ветра и погоды даёт модель Open-Meteo, он обновляется каждые 10 минут. Фактическая погода приходит из сводок METAR, прогноз по аэродромам из TAF: Псков (ULOO), Тарту (EETU) и Пулково (ULLI). На самом аэродроме Серёдка метеостанции в приложении нет, поэтому можно ввести свой замер ветра.</p></details>
+      <details><summary>Что показывает прибор с полосой<svg class="i" aria-hidden="true"><use href="vendor/icons.svg#caret-down"/></svg></summary><p>Курс взлёта всегда направлен вверх, оранжевая стрелка показывает, откуда дует ветер относительно лётчика. Цветное кольцо по краю отвечает на вопрос «а если ветер повернёт»: в зелёных направлениях боковой при этой же силе остаётся в лимите, в красных выходит за него.</p></details>
+      <details id="get"><summary>Как поставить на телефон<svg class="i" aria-hidden="true"><use href="vendor/icons.svg#caret-down"/></svg></summary><p>Android: меню браузера Chrome, пункт «Установить приложение» или «Добавить на главный экран». iPhone: Safari, кнопка «Поделиться», «На экран Домой». Дальше приложение открывается с иконки во весь экран и работает без связи по последнему прогнозу.</p><button class="btn main" type="button" id="install2" hidden>Установить сейчас</button></details>
+    </div>
+  </section>
   <noscript><p>Для работы приложения нужен JavaScript.</p></noscript>
 </main>
 <dialog id="dlg" aria-label="Свой замер ветра"></dialog>
